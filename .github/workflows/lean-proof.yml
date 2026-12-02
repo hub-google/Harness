@@ -1,0 +1,24 @@
+name: Real Lean proof verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'lean-*.cjs'
+      - 'Dockerfile.lean'
+      - '.github/workflows/lean-proof.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build local Lean image
+        run: docker build -f Dockerfile.lean -t harness-lean:4.19.0 .
+      - name: Verify real proofs in offline sandbox
+        run: HARNESS_LEAN_IMAGE="$(docker image inspect harness-lean:4.19.0 --format '{{.Id}}')" node lean-smoke-test.cjs
