@@ -28,3 +28,6 @@ jobs:
 
       - name: Colab launcher backend contract
         run: python3 -m unittest colab_panel_test
+
+      - name: Official account adapter contracts (fixtures only)
+        run: python3 -m unittest account_runner_test

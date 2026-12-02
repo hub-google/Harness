@@ -45,3 +45,6 @@ Lean 基礎映像：`docker build -f Dockerfile.lean -t harness-lean:4.19.0 .`�
 
 ## 研究不中斷與限流處理
 研究預算耗盡時保留全部資料，控制台可追加時間及輪次，不需重建任務。到期的執行中回覆失效，避免過期結果覆蓋新狀態。獲授權的純研究 runner 可回傳 `{"retry":{"safeToRetry":true,"afterSeconds":60,"reason":"provider cooldown"}}`，僅在確認未送出或未產生副作用時使用；控制台遵守同 provider 冷卻時間，最多五次連續重試，未知故障保持阻塞，避免不受控重複提交。這不是增加模型額度或規避限制的機制。
+
+## 選用：現有帳號的官方執行器（非聊天網頁）
+`account_runner.py` 支援 Codex CLI 與 Antigravity CLI 的正式 headless 介面，`account_config.py` 產生本機設定，`project_verify.py` 執行使用者指定的固定驗收命令。需自行透過官方客戶端完成安裝與帳號登入；沒有 API key fallback，不使用 Cookie、私人端點或網頁擷取。Codex 檢查 ChatGPT 登入狀態，Antigravity 拒絕明確的 API/Cloud 設定；使用者仍須確認帳號計費方案和額度。官方 CLI 模式不是 ChatGPT / Gemini 消費者網頁，保留原模式不變。Colab Notebook 的選用設定儲存格可接上此模式；目前只有協定及本機 verifier 測試，未以真實帳號跑過。
