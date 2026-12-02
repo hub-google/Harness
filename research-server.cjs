@@ -1,9 +1,9 @@
 "use strict";
 module.exports=function install({dir,cfg,runCommand,token,html,crypto,fs,path,json}){
- const C=require("./research-core.cjs"),file=path.join(dir,"research.json");
- let projects=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,"utf8")):[];
+ const C=require("./research-core.cjs"),store=require("./research-store.cjs").open(dir);
+ let projects=store.projects;
  let busy=new Set();
- function save(){const tmp=file+".tmp";fs.writeFileSync(tmp,JSON.stringify(projects,null,2),{mode:0o600});fs.renameSync(tmp,file);}
+ function save(){store.save(projects);}
  for(const p of projects){for(const l of p.lanes)if(l.status==="running"){l.status="queued";l.revision++;l.reason="研究工作中斷；重新調度純研究階段。"}C.settle(p)}save();
  const get=id=>projects.find(p=>p.id===id);
  function put(p){const i=projects.findIndex(x=>x.id===p.id);projects[i]=p;save()}
@@ -34,7 +34,7 @@ module.exports=function install({dir,cfg,runCommand,token,html,crypto,fs,path,js
  setInterval(tick,500);
  return function handle(req,res,b){
    if(req.method==="GET"&&req.url==="/research"){res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Frame-Options":"DENY","Referrer-Policy":"no-referrer"});res.end(html.replace("__TOKEN__",token));return true}
-   if(req.method==="GET"&&req.url==="/research/jobs"){json(res,200,projects.map(p=>({...p,lanes:p.lanes.map(l=>({...l,history:l.history.slice(-3).map(h=>({...h,result:JSON.stringify(h.result).slice(0,4000)})),historyCount:l.history.length,candidate:l.status==="verified"?l.candidate:null,prompt:l.status==="waiting"?C.prompt(p,l):"",configured:!!command(p,l)}))})));return true}
+   if(req.method==="GET"&&req.url==="/research/jobs"){json(res,200,projects.map(p=>({...p,lanes:p.lanes.map(l=>({...l,history:l.history.slice(-3).map(h=>({...h,result:JSON.stringify(h.result).slice(0,4000)})),historyCount:(l.historyBase||0)+l.history.length,candidate:l.status==="verified"?l.candidate:null,prompt:l.status==="waiting"?C.prompt(p,l):"",configured:!!command(p,l)}))})));return true}
    if(req.method==="POST"&&req.url==="/research/export"){const p=get(b.id);if(!p)throw Error("Unknown project");json(res,200,p);return true}
    if(req.method!=="POST"||!req.url.startsWith("/research/"))return false;
    if(req.url==="/research/new"){const p=C.make(b,crypto.randomUUID());projects.push(p);save();json(res,201,p);return true}

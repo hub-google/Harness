@@ -22,5 +22,6 @@ jobs:
           node test.cjs
           node research-test.cjs
           node lean-test.cjs
+          node research-store-test.cjs
       - name: Local HTTP and persistence integration
         run: node integration-test.cjs

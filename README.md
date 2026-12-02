@@ -2,7 +2,7 @@
 獨立 GitHub 專案 hub-google/Harness 的本機任務調度器。無付費 AI API 金鑰、無自動擷取消費者網站、無登入憑證匯出。不依賴 LINE 或 ChatBot 專案。
 
 ## 啟動
-Node.js 20+，無 npm 依賴。於此資料夾執行 `node server.cjs`，開啟 http://127.0.0.1:8765 。Windows 可執行 start.cmd。
+Node.js 22.13+，無 npm 依賴。於此資料夾執行 `node server.cjs`，開啟 http://127.0.0.1:8765 。Windows 可執行 start.cmd。
 測試：`node test.cjs`。按「執行模擬示範」可檢查第一輪失敗、退回、第二輪通過。模擬結果明確標示，不代表真實專案。
 建立真實任務、填入 PRD 驗收項目、指定 GPT/Gemini 執行與監督角色。相同模型使用獨立角色 ID；人工網頁交接時自行開啟不同對話。
 
@@ -31,3 +31,8 @@ Node.js 20+，無 npm 依賴。於此資料夾執行 `node server.cjs`，開啟 
 ## Lean 4 獨立驗證器（v0.3）
 使用 `lean-runner.cjs`，不信任 AI 的自評。先在自己控制的 Docker 映像預裝 Lean 4 / Mathlib，確認 `lean`、`/bin/sh` 可供非 root 使用者在唯讀、離線容器中執行。映像需固定 digest 或本機 image ID，不自動拉取。複製 `lean-verify.example.json` 為本機 `lean-verify.local.json`，填入經獨立確認的目標文字、固定定理聲明與條件（必須與控制台完全一致），以及映像 ID。於 HARNESS_CONFIG 的本機 JSON 設定 `"leanVerify":["node","/absolute/path/lean-runner.cjs","/absolute/path/lean-verify.local.json"]`，重啟後選擇 Lean 模式。候選解僅允許 proof term，不是完整 Lean 檔案；檢查退出碼及 `#print axioms` 白名單（propext、Classical.choice、Quot.sound）。禁止任意新增公理、sorry 及 native_decide；Docker 離線、唯讀、非 root、有限記憶體。這是防禦性驗證原型，字元檢查不是完整 Lean parser，不能視為可安全執行敵意程式的保證；仍須可信映像、人工確認題目形式化、依賴及安全審查。實際 Lean Docker 尚未在本次環境跑過。
 測試命令：`node lean-test.cjs`（協定檢查），`node integration-test.cjs`（HTTP、重啟、拒絕偽造驗證、匯出）。
+
+
+## 長時間研究的 SQLite 儲存
+研究中心改用 Node.js 22.13+ 內建 SQLite（不需 npm 套件）。工作狀態與逐輪研究事件分表，使用 WAL、交易與增量寫入；記憶體只保留每分支最近 20 筆，完整歷史從 SQLite 匯出。既有 .state/research.json 會在首次啟動自動匯入，原檔保留作備份。原開發控制台的 jobs.json 仍沿用。
+Lean 基礎映像：`docker build -f Dockerfile.lean -t harness-lean:4.19.0 .`；此映像只有 Lean 標準庫，Mathlib 需另備。真實驗證 workflow 與 SQLite 測試分開，未配置網頁授權 runner 仍須人工交接。
