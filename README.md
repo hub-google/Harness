@@ -36,3 +36,7 @@ Node.js 22.13+，無 npm 依賴。於此資料夾執行 `node server.cjs`，開�
 ## 長時間研究的 SQLite 儲存
 研究中心改用 Node.js 22.13+ 內建 SQLite（不需 npm 套件）。工作狀態與逐輪研究事件分表，使用 WAL、交易與增量寫入；記憶體只保留每分支最近 20 筆，完整歷史從 SQLite 匯出。既有 .state/research.json 會在首次啟動自動匯入，原檔保留作備份。原開發控制台的 jobs.json 仍沿用。
 Lean 基礎映像：`docker build -f Dockerfile.lean -t harness-lean:4.19.0 .`；此映像只有 Lean 標準庫，Mathlib 需另備。真實驗證 workflow 與 SQLite 測試分開，未配置網頁授權 runner 仍須人工交接。
+
+
+## 研究不中斷與限流處理
+研究預算耗盡時保留全部資料，控制台可追加時間及輪次，不需重建任務。到期的執行中回覆失效，避免過期結果覆蓋新狀態。獲授權的純研究 runner 可回傳 `{"retry":{"safeToRetry":true,"afterSeconds":60,"reason":"provider cooldown"}}`，僅在確認未送出或未產生副作用時使用；控制台遵守同 provider 冷卻時間，最多五次連續重試，未知故障保持阻塞，避免不受控重複提交。這不是增加模型額度或規避限制的機制。

@@ -17,7 +17,7 @@ module.exports=(function core(){
   }
   function settle(p,now=Date.now()){
     if(p.status==="done")return p;
-    if(now>=p.deadline){p.status="exhausted";p.reason="時間預算耗盡，尚無經驗證的完整成果";return p;}
+    if(now>=p.deadline){p.status="exhausted";p.reason="時間預算耗盡，尚無經驗證的完整成果";for(const l of p.lanes)if(l.status==="running"){l.status="queued";l.revision++;l.reason="截止時工作尚未回傳，原結果已失效。";}return p;}
     if(p.status==="paused")return p;
     if(p.lanes.every(l=>["exhausted","blocked"].includes(l.status))){p.status=p.lanes.some(l=>l.status==="blocked")?"blocked":"exhausted";p.reason="沒有可執行的研究分支，尚未完成";}
     else {p.status="active";delete p.reason}
@@ -52,7 +52,27 @@ module.exports=(function core(){
         for(const other of p.lanes)if(other.id!==l.id&&!["exhausted","blocked"].includes(other.status))other.status="cancelled";
       }else retry(p,l,"獨立驗證失敗："+result.evidence.slice(0,12000));
     }else throw Error("Invalid phase");
-    l.revision++;l.failures=0;delete l.retryAt;delete l.reason;return settle(p,now);
+    l.revision++;l.failures=0;delete l.retryAt;delete l.retryProvider;delete l.reason;return settle(p,now);
+  }
+  function extend(p,input,now=Date.now()){
+    if(p.status==="done")throw Error("Verified project cannot be reopened");
+    const hours=integer(input.hours??0,0,720),rounds=integer(input.rounds??0,0,500);
+    if(!hours&&!rounds)throw Error("Add time or rounds");
+    if(!hours&&now>=p.deadline)throw Error("Time budget exhausted; add time");
+    p=copy(p);if(hours){p.deadline=Math.max(now,p.deadline)+hours*3600000;p.hours+=hours;}
+    if(rounds){p.rounds+=rounds;for(const l of p.lanes)if(l.status==="exhausted"){l.round++;l.phase="explore";l.status="queued";l.revision++;}}
+    if(p.status!=="paused")p.status="active";
+    return settle(p,now);
+  }
+  function retryLater(p,laneId,revision,result,now=Date.now()){
+    p=copy(p);const l=p.lanes.find(x=>x.id===laneId);
+    if(!l||l.revision!==revision||l.status!=="running"||!["active","paused"].includes(p.status)||now>=p.deadline)throw Error("Stale retry");
+    if(result?.safeToRetry!==true||l.phase==="verify")throw Error("Retry not confirmed safe");
+    const seconds=integer(result.afterSeconds,30,3600),reason=str(result.reason,3000);
+    l.failures=(l.failures||0)+1;l.revision++;l.retryAt=now+seconds*1000;l.retryProvider=l.phase==="explore"?l.provider:l.reviewer;
+    l.status=l.failures>=5?"blocked":"queued";l.reason=reason;
+    l.history.push({at:now,round:l.round,phase:"retry",result:{reason,retryAt:l.retryAt,attempt:l.failures}});
+    return settle(p,now);
   }
   function prompt(p,l){
     const base="研究目標："+p.goal+"\n固定驗收：\n"+p.criteria.map(c=>c.id+" "+c.label).join("\n")+"\n分支："+l.direction+" / 第 "+l.round+" 輪\n";
@@ -64,5 +84,5 @@ module.exports=(function core(){
     if(l.phase==="review")return base+"獨立找反例、錯誤引理與循環論證，逐條核對，不得只因論述看起來合理就通過。回傳純 JSON：{\"pass\":false,\"checks\":{\"C1\":false},\"findings\":\"具體漏洞\"}。\n候選解：\n"+l.candidate;
     return base+"使用本機預先配置的獨立驗證器驗證完整候選解，模型聲稱與數值樣本不是證明。";
   }
-  return {make,step,settle,prompt};
+  return {make,step,settle,prompt,extend,retryLater};
 })();

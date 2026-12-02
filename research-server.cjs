@@ -14,7 +14,7 @@ module.exports=function install({dir,cfg,runCommand,token,html,crypto,fs,path,js
    try{
      const output=p.demo?await Promise.resolve(demo(p,l)):await runCommand(command(p,l),{jobId:p.id,laneId:l.id,role:l.phase,provider:l.phase==="verify"?null:l.phase==="explore"?l.provider:l.reviewer,sessionId:key+":"+l.phase,round:l.round,prompt:C.prompt(p,l),goal:p.goal,criteria:p.criteria,candidate:l.candidate,candidateFormat:p.candidateFormat||"text"});
      const current=get(p.id),lane=current?.lanes.find(x=>x.id===l.id);
-     if(current&&lane?.revision===revision&&lane.status==="running"&&["active","paused"].includes(current.status)&&Date.now()<current.deadline)put(C.step(current,l.id,revision,output));
+     if(current&&lane?.revision===revision&&lane.status==="running"&&["active","paused"].includes(current.status)&&Date.now()<current.deadline)put(output?.retry?C.retryLater(current,l.id,revision,output.retry):C.step(current,l.id,revision,output));
    }catch(e){
      const current=get(p.id),lane=current?.lanes.find(x=>x.id===l.id);
      if(current&&lane?.revision===revision&&lane.status==="running"&&["active","paused"].includes(current.status)){
@@ -24,9 +24,9 @@ module.exports=function install({dir,cfg,runCommand,token,html,crypto,fs,path,js
    }finally{busy.delete(key)}
  }
  function tick(){
-   const max=Math.min(20,Math.max(1,Math.floor(Number(cfg.researchConcurrency)||4)));let changed=false;
+   const max=Math.min(20,Math.max(1,Math.floor(Number(cfg.researchConcurrency)||4)));let changed=false;const now=Date.now(),cooldowns={};for(const p of projects)for(const l of p.lanes)if(l.retryProvider&&l.retryAt>now)cooldowns[l.retryProvider]=Math.max(cooldowns[l.retryProvider]||0,l.retryAt);
    for(const p of projects){const old=p.status;C.settle(p);if(old!==p.status)changed=true;if(p.status!=="active")continue;
-     for(const l of p.lanes){if(l.status!=="queued")continue;if(!p.demo&&!command(p,l)){l.status="waiting";l.revision++;l.reason=l.phase==="verify"?"缺少獨立驗證器；不允許人工輸入通過。":"等待人工網頁交接或授權 runner。";changed=true;continue}
+     for(const l of p.lanes){if(l.status!=="queued")continue;const provider=l.phase==="verify"?null:l.phase==="explore"?l.provider:l.reviewer;if(l.retryAt>now||(!p.demo&&cooldowns[provider]>now))continue;if(!p.demo&&!command(p,l)){l.status="waiting";l.revision++;l.reason=l.phase==="verify"?"缺少獨立驗證器；不允許人工輸入通過。":"等待人工網頁交接或授權 runner。";changed=true;continue}
        if(busy.size>=max)break; if(busy.has(p.id+":"+l.id))continue;void launch(p,l);
      }
    }if(changed)save();
@@ -39,8 +39,9 @@ module.exports=function install({dir,cfg,runCommand,token,html,crypto,fs,path,js
    if(req.method!=="POST"||!req.url.startsWith("/research/"))return false;
    if(req.url==="/research/new"){const p=C.make(b,crypto.randomUUID());projects.push(p);save();json(res,201,p);return true}
    const p=get(b.id);if(!p)throw Error("Unknown project");
+   if(req.url==="/research/extend"){const next=C.extend(p,b);put(next);json(res,200,next);return true;}
    if(req.url==="/research/pause"){if(p.status==="active")p.status="paused";}
-   else if(req.url==="/research/resume"){if(!["paused","blocked","active"].includes(p.status)||Date.now()>=p.deadline)throw Error("Research budget exhausted or completed");p.status="active";for(const l of p.lanes)if(["blocked","waiting"].includes(l.status)){l.status="queued";l.revision++;delete l.reason}}
+   else if(req.url==="/research/resume"){if(!["paused","blocked","active"].includes(p.status)||Date.now()>=p.deadline)throw Error("Research budget exhausted or completed");p.status="active";for(const l of p.lanes)if(["blocked","waiting"].includes(l.status)){l.status="queued";l.revision++;l.failures=0;delete l.reason}}
    else if(req.url==="/research/submit"){
      const l=p.lanes.find(x=>x.id===b.laneId);if(p.demo||p.status!=="active"||!l||l.status!=="waiting"||l.phase==="verify"||command(p,l))throw Error("Only manual web research or review accepts a response");
      const next=C.step(p,l.id,b.revision,b.result);put(next);json(res,200,next);return true;

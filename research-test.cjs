@@ -1,6 +1,6 @@
 "use strict";
 const test=function test(core){
- const {make,step,settle}=core;let n=0;const assert=(x,m)=>{if(!x)throw Error(m);n++};
+ const {make,step,settle,extend,retryLater}=core;let n=0;const assert=(x,m)=>{if(!x)throw Error(m);n++};
  const input={goal:"證明命題",criteria:["完整證明","無額外假設"],lanes:4,rounds:3,hours:1};let p=make(input,"P",0);
  assert(p.lanes.length===4&&p.lanes[0].provider!==p.lanes[0].reviewer,"independent roles");
  const submit=(id,r)=>{const l=p.lanes.find(x=>x.id===id);l.status="running";p=step(p,id,l.revision,r,100)};
@@ -13,6 +13,10 @@ const test=function test(core){
  submit("L3",{summary:"candidate",candidate:"proof 3"});submit("L3",{pass:true,checks:{C1:true,C2:true},findings:""});submit("L3",{passed:true,evidence:"independent log"});assert(p.status==="done"&&p.winner==="L3"&&p.lanes[0].status==="cancelled","verified winner only");
  assert(settle(make(input,"Q",0),3600000).status==="exhausted","time budget is not completion");
  p=make({...input,rounds:1},"Z",0);for(const l of p.lanes)submit(l.id,{summary:"no proof",candidate:null});assert(p.status==="exhausted","round budget is not completion");
+ p=extend(p,{hours:0,rounds:2},200);assert(p.status==="active"&&p.lanes.every(l=>l.round===2&&l.phase==="explore"),"extend preserves research and reopens exhausted lanes");
+ p.lanes[0].status="running";const rev=p.lanes[0].revision;p=retryLater(p,"L1",rev,{safeToRetry:true,afterSeconds:60,reason:"provider cooldown"},300);assert(p.lanes[0].retryAt===60300&&p.lanes[0].round===2&&p.lanes[0].status==="queued","safe retry preserves round");
+ p.lanes[1].status="running";const before=p.lanes[1].revision;p=settle(p,3600000);assert(p.status==="exhausted"&&p.lanes[1].revision===before+1,"deadline invalidates outstanding result");
+ p=extend(p,{hours:1,rounds:0},3600001);assert(p.status==="active"&&p.deadline===7200001,"extend time resumes same project");
  return n;
 };
 console.log("PASS "+test(require("./research-core.cjs"))+" research checks");
