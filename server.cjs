@@ -1,6 +1,6 @@
 "use strict";
 const http=require("node:http"),fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),{spawn}=require("node:child_process");
-const {make,step}=require("./engine.cjs");
+const {make,step,extend}=require("./engine.cjs");
 const host="127.0.0.1",port=Number(process.env.HARNESS_PORT||8765);
 const dir=path.resolve(process.env.HARNESS_DATA||path.join(__dirname,".state"));fs.mkdirSync(dir,{recursive:true,mode:0o700});
 const db=path.join(dir,"jobs.json"), lock=path.join(dir,"lock");
@@ -33,12 +33,12 @@ let active=false;
 async function tick(){
  if(active)return;const j=jobs.find(x=>x.status==="queued");if(!j)return;
  if(!j.demo&&!command(j)){j.status="waiting";save();return;}
- active=true;j.status="running";save();
+ active=true;j.status="running";j.startedAt=new Date().toISOString();save();
  try{
   const result=j.demo?demo(j):await runCommand(command(j),{jobId:j.id,role:j.phase,provider:j.phase==="work"?j.worker:j.phase==="review"?j.reviewer:null,sessionId:j.id+":"+j.phase,round:j.round,prompt:prompt(j),criteria:j.criteria,verification:j.verification});
   const next=step(j,j.phase,result);if(j.pauseRequested&&next.status==="queued")next.status="paused";delete next.pauseRequested;Object.assign(j,next);
  }catch(e){j.status="blocked";j.reason=String(e.message).slice(0,3000)}
- finally{save();active=false;}
+ finally{j.lastActivityAt=new Date().toISOString();save();active=false;}
 }
 setInterval(()=>{tick().catch(e=>console.error(e))},1000);
 const html=fs.readFileSync(path.join(__dirname,"index.html"),"utf8").replace("__TOKEN__",token);
@@ -51,7 +51,7 @@ http.createServer(async(req,res)=>{try{
  if(req.method==="GET"&&req.url==="/research")return research(req,res);
  if(req.headers["x-harness-token"]!==token)return json(res,403,{error:"Unauthorized"});
  if(req.method==="GET"&&req.url==="/research/jobs")return research(req,res);
- if(req.method==="GET"&&req.url==="/health")return json(res,200,{providers:Object.fromEntries(Object.keys(providers).map(p=>[p,Array.isArray(cfg.providers?.[p])&&cfg.providers[p].length>0])),verifier:Array.isArray(cfg.verify)&&cfg.verify.length>0,mode:"local",active});
+ if(req.method==="GET"&&req.url==="/health")return json(res,200,{providers:Object.fromEntries(Object.keys(providers).map(p=>[p,Array.isArray(cfg.providers?.[p])&&cfg.providers[p].length>0])),verifier:Array.isArray(cfg.verify)&&cfg.verify.length>0,mode:cfg.providerMode||"authorized-external-or-manual",active});
  if(req.method==="GET"&&req.url==="/jobs")return json(res,200,jobs.map(j=>({...j,prompt:prompt(j),web:providers[j.phase==="work"?j.worker:j.reviewer]})));
  if(req.method!=="POST"||req.headers.origin!=="http://"+host+":"+port)return json(res,403,{error:"Invalid origin"});
  const b=await body(req);
@@ -59,7 +59,8 @@ http.createServer(async(req,res)=>{try{
  if(req.url==="/new"){const j={...make(b),id:crypto.randomUUID()};jobs.push(j);save();return json(res,201,j)}
  const j=jobs.find(x=>x.id===b.id);if(!j)return json(res,404,{error:"Not found"});
  if(req.url==="/pause"){if(j.status==="running")j.pauseRequested=true;else if(["queued","waiting"].includes(j.status))j.status="paused";}
- else if(req.url==="/resume"){if(["paused","blocked","waiting"].includes(j.status)){if(j.round>=j.maxRounds&&j.phase==="review")throw Error("已達上限，建立新任務並帶入缺失");if(j.status==="blocked"&&j.stalls>=3)throw Error("重複失敗，請建立新任務更改方案");j.status="queued";delete j.reason;}}
+ else if(req.url==="/extend"){Object.assign(j,extend(j,b.rounds));if(j.status==="queued")delete j.reason;}
+ else if(req.url==="/resume"){if(["paused","blocked","waiting"].includes(j.status)){if(j.reason==="達輪次上限，未完成")throw Error("已達上限，請追加輪次");j.status="queued";delete j.reason;}}
  else if(req.url==="/submit"){if(j.status!=="waiting"||j.demo||command(j))throw Error("Only manual waiting stage can submit");const r=j.phase==="work"?String(b.result):JSON.parse(b.result);if(j.phase==="verify"){if(b.confirm!==true)throw Error("人工驗證需明確確認");r.evidence="人工確認（非自動測試）: "+r.evidence;r.manual=true}const next=step(j,j.phase,r);Object.assign(j,next)}
  else return json(res,404,{error:"Unknown action"});
  save();return json(res,200,j);

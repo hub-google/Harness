@@ -78,6 +78,7 @@ def panel(runtime):
     worker=w.Dropdown(options=["GPT","Gemini"],value="GPT",description="執行者")
     reviewer=w.Dropdown(options=["Gemini","GPT"],value="Gemini",description="監督者")
     rounds=w.BoundedIntText(value=100,min=1,max=200,description="最大輪次")
+    extra=w.BoundedIntText(value=50,min=1,max=200,description="追加輪次")
     jobs=w.Dropdown(options=[],description="任務",layout=w.Layout(width="100%"))
     result=w.HTML()
     manual=w.Textarea(description="手動回覆",layout=w.Layout(width="100%",height="120px"))
@@ -92,13 +93,13 @@ def panel(runtime):
         updating=True
         try:
             health=client.request("/health"); records=client.request("/jobs")
-            status.value="<b>AI 執行器：</b> "+ " ｜ ".join(esc(k)+(" 已配置（未驗證登入）" if v else " 未接入") for k,v in health["providers"].items())+" ｜ 獨立驗證器："+("已配置" if health["verifier"] else "未接入")
+            status.value="<b>模式：</b> "+esc("官方帳號客戶端（非聊天網頁）" if health["mode"]=="official-account-clients" else "授權執行器／人工網頁交接")+"<br><b>AI 執行器：</b> "+ " ｜ ".join(esc(k)+(" 已配置（未驗證登入）" if v else " 未接入") for k,v in health["providers"].items())+" ｜ 獨立驗證器："+("已配置" if health["verifier"] else "未接入")
             selected=jobs.value; options=[(("【模擬】" if j["demo"] else "")+j["goal"][:60]+" / "+j["status"],j["id"]) for j in reversed(records)]
             if list(jobs.options)!=options: jobs.options=options
             if selected in [j["id"] for j in records]: jobs.value=selected
             j=next((x for x in records if x["id"]==jobs.value),None)
             if not j: result.value="尚無任務";return
-            details={"狀態":j["status"],"輪次":str(j["round"])+"/"+str(j["maxRounds"]),"階段":j["phase"],"原因":j.get("reason",""),"缺失":j.get("feedback","")}
+            details={"狀態":j["status"],"輪次":str(j["round"])+"/"+str(j["maxRounds"]),"階段":j["phase"],"原因":j.get("reason",""),"缺失":j.get("feedback",""),"策略切換":j.get("strategyChanges",0),"最近活動":j.get("lastActivityAt",j.get("startedAt",""))}
             result.value="<h3>"+esc(("【模擬】" if j["demo"] else "")+j["goal"])+"</h3>"+ "".join("<div><b>"+esc(k)+"：</b>"+esc(v)+"</div>" for k,v in details.items())+"<details><summary>本輪指令</summary><pre style='white-space:pre-wrap'>"+esc(j.get("prompt",""))+"</pre></details>"
             if j["status"]=="waiting" and j["phase"]!="verify":
                 result.value+= '<a target="_blank" rel="noopener noreferrer" href="'+esc(j["web"])+'">開啟原生 AI 網頁（人工交接）</a>'
@@ -120,7 +121,7 @@ def panel(runtime):
             except Exception as e: notice(e)
         b.on_click(run);return b
     jobs.observe(show,names="value")
-    display(w.VBox([w.HTML("<h2>Harness｜Colab 持續執行控制台</h2><p>在 Notebook 中操作，不需本機安裝。執行器未接入時不會自動發送 AI 任務。</p>"),status,goal,criteria,w.HBox([worker,reviewer,rounds],layout=w.Layout(flex_flow="row wrap")),w.HBox([button("開始自動任務",lambda:create(False),"primary"),button("流程模擬",lambda:create(True)),button("更新狀態",show)]),jobs,result,w.HBox([button("暫停",lambda:action("/pause")),button("恢復",lambda:action("/resume")),button("匯出狀態",lambda:export())]),manual,confirm,button("提交人工回覆",lambda:action("/submit",{"result":manual.value,"confirm":confirm.value})),msg]))
+    display(w.VBox([w.HTML("<h2>Harness｜Colab 持續執行控制台</h2><p>在 Notebook 中操作，不需本機安裝。執行器未接入時不會自動發送 AI 任務。</p>"),status,goal,criteria,w.HBox([worker,reviewer,rounds],layout=w.Layout(flex_flow="row wrap")),w.HBox([button("開始自動任務",lambda:create(False),"primary"),button("流程模擬",lambda:create(True)),button("更新狀態",show)]),jobs,result,w.HBox([button("暫停",lambda:action("/pause")),button("恢復",lambda:action("/resume")),button("匯出狀態",lambda:export())]),w.HBox([extra,button("追加輪次並接續",lambda:action("/extend",{"rounds":extra.value}))]),manual,confirm,button("提交人工回覆",lambda:action("/submit",{"result":manual.value,"confirm":confirm.value})),msg]))
     def export():
         from google.colab import files
         p=pathlib.Path("/content/harness-jobs-export.json")

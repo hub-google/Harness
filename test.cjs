@@ -1,4 +1,4 @@
-const {make,step}=require('./engine.cjs');
+const {make,step,extend}=require('./engine.cjs');
 const assert=(x,m)=>{if(!x)throw Error(m)};
 function tests(make,step){
  const j=make({goal:"XTANK",criteria:["三張地圖","功能測試"],worker:"GPT",reviewer:"Gemini",maxRounds:4,demo:true});
@@ -10,6 +10,10 @@ function tests(make,step){
  let b=make({goal:"test",criteria:["A"],worker:"GPT",reviewer:"GPT",maxRounds:1});b=step(b,"work","done");b=step(b,"verify",{passed:false,evidence:"failed"});b=step(b,"review",{pass:false,checks:{C1:false},findings:"bad"});assert(b.status==="blocked"&&b.round===1,"round limit");
  let caught=false;try{step(j,"review",{})}catch{caught=true}assert(caught,"wrong phase rejected");
  caught=false;try{make({goal:"x",criteria:[],worker:"GPT",reviewer:"GPT"})}catch{caught=true}assert(caught,"criteria required");
- return 7;
+ const ex=extend(b,5);assert(ex.status==="queued"&&ex.round===2&&ex.phase==="work"&&ex.maxRounds===6,"extend blocked job without losing progress");
+ let s=make({goal:"stall test",criteria:["A"],worker:"GPT",reviewer:"Gemini",maxRounds:6});
+ for(let i=0;i<3;i++){s=step(s,"work","same");s=step(s,"verify",{passed:false,evidence:"same"});s=step(s,"review",{pass:false,checks:{C1:false},findings:"same"});}
+ assert(s.round===4&&s.status==="queued"&&s.strategyChanges===1&&s.feedback.includes("不同的方法"),"stalled job changes approach instead of stopping");
+ return 9;
 }
 console.log('PASS '+tests(make,step)+' core checks');

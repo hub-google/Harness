@@ -48,3 +48,6 @@ Lean 基礎映像：`docker build -f Dockerfile.lean -t harness-lean:4.19.0 .`�
 
 ## 選用：現有帳號的官方執行器（非聊天網頁）
 `account_runner.py` 支援 Codex CLI 與 Antigravity CLI 的正式 headless 介面，`account_config.py` 產生本機設定，`project_verify.py` 執行使用者指定的固定驗收命令。需自行透過官方客戶端完成安裝與帳號登入；沒有 API key fallback，不使用 Cookie、私人端點或網頁擷取。Codex 檢查 ChatGPT 登入狀態，Antigravity 拒絕明確的 API/Cloud 設定；使用者仍須確認帳號計費方案和額度。官方 CLI 模式不是 ChatGPT / Gemini 消費者網頁，保留原模式不變。Colab Notebook 的選用設定儲存格可接上此模式；目前只有協定及本機 verifier 測試，未以真實帳號跑過。
+
+## 開發監督不中斷
+重複三次相同缺失時，不再直接阻塞，而是要求執行者變更策略，直至使用者設定的輪次上限；達上限後可在 Colab 追加輪次並沿用完整進度。未知執行器錯誤、登入失效及外部副作用不明時仍阻塞，不自動重送。控制台顯示最近活動與策略切換數，並明確區分官方帳號客戶端模式與網頁人工交接。

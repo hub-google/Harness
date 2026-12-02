@@ -18,9 +18,18 @@ function step(job,phase,result){
   const failed=j.criteria.filter(c=>result.checks[c.id]!==true).map(c=>c.id+": "+c.label);
   j.feedback=[result.findings,...failed,j.verification?.passed?"":"實際驗證未通過："+j.verification?.evidence].filter(Boolean).join("\n")||"監督未通過";
   const key=j.feedback.trim().toLowerCase().replace(/\s+/g," ");j.stalls=key===j.lastFailure?j.stalls+1:1;j.lastFailure=key;
-  if(j.round>=j.maxRounds||j.stalls>=3){j.status="blocked";j.reason=j.stalls>=3?"連續三次相同缺失，需改變方案或人工介入":"達輪次上限，未完成";return j;}
+  if(j.round>=j.maxRounds){j.status="blocked";j.reason="達輪次上限，未完成";return j;}
+  if(j.stalls>=3){j.strategyChanges=(j.strategyChanges||0)+1;j.stalls=0;j.feedback+="\n監督者已偵測重複停滯：本輪不得重複原方案。先定位根因，採用實質不同的方法，並執行獨立測試；仍未完成不得結案。";}
   j.round++;j.phase="work";
  }else throw Error("Unknown phase");
  return j;
 }
-module.exports={make,step};
+function extend(job,extra){
+ const n=Number(extra);if(!Number.isInteger(n)||n<1||n>200)throw Error("追加輪次 1–200");
+ if(job.status==="done"||job.status==="running")throw Error("已完成或本輪執行中，不可追加");
+ const j=JSON.parse(JSON.stringify(job));const wasLimit=j.status==="blocked"&&j.round>=j.maxRounds&&j.phase==="review"&&j.reason==="達輪次上限，未完成";
+ j.maxRounds+=n;
+ if(wasLimit){j.round++;j.phase="work";j.status="queued";delete j.reason;}
+ return j;
+}
+module.exports={make,step,extend};
