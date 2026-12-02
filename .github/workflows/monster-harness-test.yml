@@ -25,3 +25,6 @@ jobs:
           node research-store-test.cjs
       - name: Local HTTP and persistence integration
         run: node integration-test.cjs
+
+      - name: Colab launcher backend contract
+        run: python3 -m unittest colab_panel_test

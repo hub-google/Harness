@@ -1,3 +1,8 @@
+# Harness｜Colab 優先
+[在 Google Colab 開啟控制台](https://colab.research.google.com/github/hub-google/Harness/blob/main/Harness_Colab.ipynb)
+
+按 Notebook 中的啟動按鈕。無須 Windows 安裝，不使用公開穿隧。實際 AI 自動接入仍須服務授權 runner；未配置時會明確顯示未接入。Colab 不保證持續常駐，預設資料隨執行階段回收而遺失，可自行設定資料路徑及匯出。
+
 # Monster Harness — v0.1
 獨立 GitHub 專案 hub-google/Harness 的本機任務調度器。無付費 AI API 金鑰、無自動擷取消費者網站、無登入憑證匯出。不依賴 LINE 或 ChatBot 專案。
 
