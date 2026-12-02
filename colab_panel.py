@@ -58,6 +58,8 @@ class Runtime:
         except BaseException:
             self.close(); raise
     def close(self):
+        task=getattr(self,"panel_task",None)
+        if task is not None: task.cancel()
         if self.proc.poll() is None:
             self.proc.terminate()
             try: self.proc.wait(timeout=10)
@@ -65,7 +67,7 @@ class Runtime:
         if not self.log.closed: self.log.close()
 
 def panel(runtime):
-    import html, ipywidgets as w
+    import html, asyncio, ipywidgets as w
     from IPython.display import display
     from google.colab import output
     output.enable_custom_widget_manager()
@@ -83,11 +85,16 @@ def panel(runtime):
     msg=w.HTML()
     def esc(x):return html.escape(str(x))
     def notice(x): msg.value=esc(x)
+    updating=False
     def show(*_):
+        nonlocal updating
+        if updating: return
+        updating=True
         try:
             health=client.request("/health"); records=client.request("/jobs")
             status.value="<b>AI 執行器：</b> "+ " ｜ ".join(esc(k)+(" 已配置（未驗證登入）" if v else " 未接入") for k,v in health["providers"].items())+" ｜ 獨立驗證器："+("已配置" if health["verifier"] else "未接入")
-            selected=jobs.value; jobs.options=[(("【模擬】" if j["demo"] else "")+j["goal"][:60]+" / "+j["status"],j["id"]) for j in reversed(records)]
+            selected=jobs.value; options=[(("【模擬】" if j["demo"] else "")+j["goal"][:60]+" / "+j["status"],j["id"]) for j in reversed(records)]
+            if list(jobs.options)!=options: jobs.options=options
             if selected in [j["id"] for j in records]: jobs.value=selected
             j=next((x for x in records if x["id"]==jobs.value),None)
             if not j: result.value="尚無任務";return
@@ -96,6 +103,7 @@ def panel(runtime):
             if j["status"]=="waiting" and j["phase"]!="verify":
                 result.value+= '<a target="_blank" rel="noopener noreferrer" href="'+esc(j["web"])+'">開啟原生 AI 網頁（人工交接）</a>'
         except Exception as e: notice(e)
+        finally: updating=False
     def create(demo=False):
         health=client.request("/health")
         if not demo and (not health["providers"][worker.value] or not health["providers"][reviewer.value] or not health["verifier"]):
@@ -111,10 +119,7 @@ def panel(runtime):
             try: fn()
             except Exception as e: notice(e)
         b.on_click(run);return b
-    jobs.observe(lambda change: show_selected(),names="value")
-    def show_selected():
-        # Selection changes should not recursively rebuild the dropdown.
-        pass
+    jobs.observe(show,names="value")
     display(w.VBox([w.HTML("<h2>Harness｜Colab 持續執行控制台</h2><p>在 Notebook 中操作，不需本機安裝。執行器未接入時不會自動發送 AI 任務。</p>"),status,goal,criteria,w.HBox([worker,reviewer,rounds],layout=w.Layout(flex_flow="row wrap")),w.HBox([button("開始自動任務",lambda:create(False),"primary"),button("流程模擬",lambda:create(True)),button("更新狀態",show)]),jobs,result,w.HBox([button("暫停",lambda:action("/pause")),button("恢復",lambda:action("/resume")),button("匯出狀態",lambda:export())]),manual,confirm,button("提交人工回覆",lambda:action("/submit",{"result":manual.value,"confirm":confirm.value})),msg]))
     def export():
         from google.colab import files
@@ -122,4 +127,9 @@ def panel(runtime):
         p.write_text(json.dumps(client.request("/jobs"),ensure_ascii=False,indent=2),encoding="utf-8")
         files.download(str(p))
     show()
+    async def auto_refresh():
+        while runtime.proc.poll() is None:
+            await asyncio.sleep(2)
+            show()
+    runtime.panel_task=asyncio.get_running_loop().create_task(auto_refresh())
     return runtime

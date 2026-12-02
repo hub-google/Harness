@@ -17,4 +17,33 @@ class TestColabRuntime(unittest.TestCase):
                 self.assertEqual(state["round"],2)
                 self.assertTrue(state["demo"])
             finally: rt.close()
+    def test_autonomous_external_runner_contract(self):
+        import json, sys
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            runner=root/"fixture.py"
+            runner.write_text("""import sys,json
+x=json.load(sys.stdin)
+if x['role']=='work': result='fixture work round '+str(x['round'])
+elif x['role']=='verify': result={'passed':x['round']>1,'evidence':'FIXTURE verification'}
+else: result={'pass':x['round']>1,'checks':{c['id']:x['round']>1 for c in x['criteria']},'findings':'FIXTURE first-round failure' if x['round']==1 else ''}
+print(json.dumps(result))
+""",encoding="utf-8")
+            cmd=[sys.executable,str(runner)]
+            config=root/"config.json"
+            config.write_text(json.dumps({"providers":{"GPT":cmd,"Gemini":cmd},"verify":cmd}))
+            rt=Runtime(data_dir=root/"state",config=config)
+            try:
+                c=rt.client
+                self.assertTrue(c.request("/health")["verifier"])
+                j=c.request("/new",{"goal":"FIXTURE ONLY: automatic runner transport","criteria":["test"],"worker":"GPT","reviewer":"Gemini","maxRounds":4,"demo":False})
+                for _ in range(150):
+                    state=next(x for x in c.request("/jobs") if x["id"]==j["id"])
+                    if state["status"] in ("done","blocked"): break
+                    time.sleep(.1)
+                self.assertEqual(state["status"],"done",state)
+                self.assertEqual(state["round"],2)
+                self.assertEqual([h["phase"] for h in state["history"]],["work","verify","review"]*2)
+                print("PASS external runner fixture automatic continuation; NOT actual GPT/Gemini")
+            finally: rt.close()
 if __name__=="__main__": unittest.main()
