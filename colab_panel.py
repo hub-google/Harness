@@ -93,7 +93,7 @@ def panel(runtime):
         updating=True
         try:
             health=client.request("/health"); records=client.request("/jobs")
-            status.value="<b>模式：</b> "+esc("官方帳號客戶端（非聊天網頁）" if health["mode"]=="official-account-clients" else "授權執行器／人工網頁交接")+"<br><b>AI 執行器：</b> "+ " ｜ ".join(esc(k)+(" 已配置（未驗證登入）" if v else " 未接入") for k,v in health["providers"].items())+" ｜ 獨立驗證器："+("已配置" if health["verifier"] else "未接入")
+            status.value="<b>模式：</b> "+esc("授權網頁版 API Gateway（未驗證登入）" if health["mode"]=="authorized-web-gateway" else "授權執行器／人工網頁交接")+"<br><b>AI 執行器：</b> "+ " ｜ ".join(esc(k)+(" 已配置（未驗證實際接入）" if v else " 未接入") for k,v in health["providers"].items())+" ｜ 獨立驗證器："+("已配置" if health["verifier"] else "未接入")
             selected=jobs.value; options=[(("【模擬】" if j["demo"] else "")+j["goal"][:60]+" / "+j["status"],j["id"]) for j in reversed(records)]
             if list(jobs.options)!=options: jobs.options=options
             if selected in [j["id"] for j in records]: jobs.value=selected

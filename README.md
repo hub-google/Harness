@@ -46,8 +46,16 @@ Lean 基礎映像：`docker build -f Dockerfile.lean -t harness-lean:4.19.0 .`�
 ## 研究不中斷與限流處理
 研究預算耗盡時保留全部資料，控制台可追加時間及輪次，不需重建任務。到期的執行中回覆失效，避免過期結果覆蓋新狀態。獲授權的純研究 runner 可回傳 `{"retry":{"safeToRetry":true,"afterSeconds":60,"reason":"provider cooldown"}}`，僅在確認未送出或未產生副作用時使用；控制台遵守同 provider 冷卻時間，最多五次連續重試，未知故障保持阻塞，避免不受控重複提交。這不是增加模型額度或規避限制的機制。
 
-## 選用：現有帳號的官方執行器（非聊天網頁）
-`account_runner.py` 支援 Codex CLI 與 Antigravity CLI 的正式 headless 介面，`account_config.py` 產生本機設定，`project_verify.py` 執行使用者指定的固定驗收命令。需自行透過官方客戶端完成安裝與帳號登入；沒有 API key fallback，不使用 Cookie、私人端點或網頁擷取。Codex 檢查 ChatGPT 登入狀態，Antigravity 拒絕明確的 API/Cloud 設定；使用者仍須確認帳號計費方案和額度。官方 CLI 模式不是 ChatGPT / Gemini 消費者網頁，保留原模式不變。Colab Notebook 的選用設定儲存格可接上此模式；目前只有協定及本機 verifier 測試，未以真實帳號跑過。
+## 網頁版 API Gateway（目前為傳輸層）
+Colab Notebook 可設定自建 HTTPS Gateway，Harness 統一傳送 GPT / Gemini 任務，不再提供 CLI 或模型 API key 接入。
+`web_gateway.py` 提供本機 HTTP POST `/v1/harness/run`，分流到兩個**另行取得服務授權**的網頁端 adapter。每個 adapter 接收 JSON：requestId, provider, jobId, sessionId, role, round, prompt, criteria, verification；回覆 JSON 為 {"requestId":"原請求 ID","result": ...}。work result 為字串；review/explore 為約定 JSON。Gateway token 與 adapter token 是自建服務憑證，不是模型 API key。HTTP 僅允許 loopback，遠端必須 HTTPS；無重導向、無自動重試、每 provider 一個進行中請求。未知失敗阻塞而不是重送。
+
+啟動 Gateway 需要設定 HARNESS_WEB_GATEWAY_TOKEN（至少 32 字元），以及兩個已授權 adapter 的真實 URL：
+```sh
+python web_gateway.py --gpt-endpoint https://your-gpt-adapter.example/run --gemini-endpoint https://your-gemini-adapter.example/run
+```
+此命令是自建 Gateway 伺服器，不是 AI CLI。Colab 如使用同一執行階段的 gateway 可填 http://127.0.0.1:8766/v1/harness/run；若不同機器需自己控制的 HTTPS gateway。上游範例網域不是可用服務。
+**尚缺：** ChatGPT/Gemini 消費者網頁的實際授權 adapter、真實帳號端到端、長時間執行驗收。未取得授權不得擷取消費者網頁輸出或使用私人端點。測試 `python -m unittest web_gateway_test` 只驗證自建 HTTP 傳輸，非真實 AI。
 
 ## 開發監督不中斷
-重複三次相同缺失時，不再直接阻塞，而是要求執行者變更策略，直至使用者設定的輪次上限；達上限後可在 Colab 追加輪次並沿用完整進度。未知執行器錯誤、登入失效及外部副作用不明時仍阻塞，不自動重送。控制台顯示最近活動與策略切換數，並明確區分官方帳號客戶端模式與網頁人工交接。
+重複三次相同缺失時，不再直接阻塞，而是要求執行者變更策略，直至使用者設定的輪次上限；達上限後可在 Colab 追加輪次並沿用完整進度。未知執行器錯誤、登入失效及外部副作用不明時仍阻塞，不自動重送。控制台顯示最近活動與策略切換數，並明確區分授權網頁 Gateway 模式與網頁人工交接。
