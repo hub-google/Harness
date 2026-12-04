@@ -31,17 +31,33 @@ function runCommand(args,input){return new Promise((resolve,reject)=>{
  child.stdout.on("data",d=>{out+=d;if(out.length>1000000){overflow=true;child.kill();}});child.stderr.on("data",d=>{err=(err+d).slice(-3000)});
  child.on("error",e=>{clearTimeout(timer);reject(e)});child.on("close",code=>{clearTimeout(timer);if(overflow||code!==0)reject(Error("Runner failed: "+code+" "+err));else{try{resolve(JSON.parse(out))}catch{reject(Error("Runner must return JSON"))}}});child.stdin.on("error",()=>{});child.stdin.end(JSON.stringify(input));
 });}
-let active=false;
+let active=false,checkpointPending=false;
+function saveCheckpoint(){
+ try{save();checkpointPending=false;return true}
+ catch(e){if(!checkpointPending)console.error("Development checkpoint unavailable:",e.code||e.message);checkpointPending=true;return false}
+}
 async function tick(){
- if(active)return;const j=jobs.find(x=>x.status==="queued");if(!j)return;
- if(!j.demo&&!command(j)){j.status="waiting";j.reason=j.phase==="verify"?"未設定獨立驗證器；自動工作暫停。":"本輪模型未設定授權網頁連線；自動工作暫停。";save();return;}
+ if(active)return;
+ // A completed phase may be pending on disk; retry only the write, never the runner.
+ if(checkpointPending&&!saveCheckpoint())return;
+ const j=jobs.find(x=>x.status==="queued");if(!j)return;
+ if(!j.demo&&!command(j)){j.status="waiting";j.reason=j.phase==="verify"?"未設定獨立驗證器；自動工作暫停。":"本輪模型未設定授權網頁連線；自動工作暫停。";saveCheckpoint();return;}
+ const previousStartedAt=j.startedAt,previousReason=j.reason;
  delete j.reason;
- active=true;j.status="running";j.startedAt=new Date().toISOString();save();
+ j.status="running";j.startedAt=new Date().toISOString();
+ if(!saveCheckpoint()){
+  // Nothing was launched. Restore the queue entry and retry after storage recovers.
+  j.status="queued";
+  if(previousStartedAt===undefined)delete j.startedAt;else j.startedAt=previousStartedAt;
+  if(previousReason!==undefined)j.reason=previousReason;
+  return;
+ }
+ active=true;
  try{
   const result=j.demo?demo(j):await runCommand(command(j),{jobId:j.id,role:j.phase,provider:j.phase==="work"?j.worker:j.phase==="review"?j.reviewer:null,sessionId:j.id+":"+j.phase,round:j.round,prompt:prompt(j),criteria:j.criteria,verification:j.verification});
   const next=step(j,j.phase,result);if(j.pauseRequested&&next.status==="queued")next.status="paused";Object.assign(j,next);
  }catch(e){j.status="blocked";j.reason=String(e.message).slice(0,3000);if(!j.demo)j.resumeNeedsAck=true;}
- finally{delete j.pauseRequested;j.lastActivityAt=new Date().toISOString();save();active=false;}
+ finally{delete j.pauseRequested;j.lastActivityAt=new Date().toISOString();saveCheckpoint();active=false;}
 }
 setInterval(()=>{tick().catch(e=>console.error(e))},1000);
 const html=fs.readFileSync(path.join(__dirname,"index.html"),"utf8").replace("__TOKEN__",token);
@@ -54,11 +70,12 @@ http.createServer(async(req,res)=>{try{
  if(req.method==="GET"&&req.url==="/research")return research(req,res);
  if(req.headers["x-harness-token"]!==token)return json(res,403,{error:"Unauthorized"});
  if(req.method==="GET"&&req.url==="/research/jobs")return research(req,res);
- if(req.method==="GET"&&req.url==="/health")return json(res,200,{providers:Object.fromEntries(Object.keys(providers).map(p=>[p,validRunner(cfg.providers?.[p])])),verifier:validRunner(cfg.verify),mode:cfg.providerMode||"authorized-external-or-manual",active});
+ if(req.method==="GET"&&req.url==="/health")return json(res,200,{providers:Object.fromEntries(Object.keys(providers).map(p=>[p,validRunner(cfg.providers?.[p])])),verifier:validRunner(cfg.verify),mode:cfg.providerMode||"authorized-external-or-manual",active,checkpointPending});
  if(req.method==="GET"&&req.url==="/jobs")return json(res,200,jobs.map(j=>({...j,revision:j.history.length,prompt:prompt(j),web:providers[j.phase==="work"?j.worker:j.reviewer]})));
  if(req.method!=="POST"||req.headers.origin!=="http://"+host+":"+port)return json(res,403,{error:"Invalid origin"});
  const b=await body(req);
  if(req.url.startsWith("/research/"))return research(req,res,b);
+ if(checkpointPending)return json(res,503,{error:"任務狀態暫時無法寫入；資料寫入恢復後會繼續。"});
  if(req.url==="/new"){const j={...make(b),id:crypto.randomUUID()};jobs.push(j);save();return json(res,201,j)}
  const j=jobs.find(x=>x.id===b.id);if(!j)return json(res,404,{error:"Not found"});
  if(req.url==="/pause"){if(j.status==="running")j.pauseRequested=true;else if(["queued","waiting"].includes(j.status))j.status="paused";}
