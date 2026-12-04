@@ -11,7 +11,7 @@ let jobs=fs.existsSync(db)?JSON.parse(fs.readFileSync(db,"utf8")):[];
 const configPath=process.env.HARNESS_CONFIG||path.join(__dirname,"harness.local.json");
 const cfg=(process.env.HARNESS_CONFIG||fs.existsSync(configPath))?JSON.parse(fs.readFileSync(configPath,"utf8")):{};
 const validRunner=cmd=>Array.isArray(cmd)&&cmd.length>0&&cmd.every(a=>typeof a==="string"&&a.trim());
-function save(){const tmp=db+".tmp";fs.writeFileSync(tmp,JSON.stringify(jobs,null,2),{mode:0o600});fs.renameSync(tmp,db);}
+function save(snapshot=jobs){const tmp=db+".tmp";fs.writeFileSync(tmp,JSON.stringify(snapshot,null,2),{mode:0o600});fs.renameSync(tmp,db);}
 for(const j of jobs){if(j.status==="running"){j.status="blocked";j.reason="上次執行中斷，先核對外部變更再恢復。";j.resumeNeedsAck=true;}else if(j.status==="waiting"&&command(j)){j.status="queued";delete j.reason;}}save();
 const token=crypto.randomBytes(24).toString("hex");
 const providers={GPT:"https://chatgpt.com/",Gemini:"https://gemini.google.com/app"};
@@ -32,14 +32,14 @@ function runCommand(args,input){return new Promise((resolve,reject)=>{
  child.on("error",e=>{clearTimeout(timer);reject(e)});child.on("close",code=>{clearTimeout(timer);if(overflow||code!==0)reject(Error("Runner failed: "+code+" "+err));else{try{resolve(JSON.parse(out))}catch{reject(Error("Runner must return JSON"))}}});child.stdin.on("error",()=>{});child.stdin.end(JSON.stringify(input));
 });}
 let active=false,checkpointPending=false;
-function saveCheckpoint(){
- try{save();checkpointPending=false;return true}
+function saveCheckpoint(snapshot=jobs){
+ try{save(snapshot);checkpointPending=false;return true}
  catch(e){if(!checkpointPending)console.error("Development checkpoint unavailable:",e.code||e.message);checkpointPending=true;return false}
 }
 async function tick(){
- if(active)return;
- // A completed phase may be pending on disk; retry only the write, never the runner.
+ // Retry the live snapshot only, never a rejected request or an already launched runner.
  if(checkpointPending&&!saveCheckpoint())return;
+ if(active)return;
  const j=jobs.find(x=>x.status==="queued");if(!j)return;
  if(!j.demo&&!command(j)){j.status="waiting";j.reason=j.phase==="verify"?"未設定獨立驗證器；自動工作暫停。":"本輪模型未設定授權網頁連線；自動工作暫停。";saveCheckpoint();return;}
  const previousStartedAt=j.startedAt,previousReason=j.reason;
@@ -62,6 +62,7 @@ async function tick(){
 setInterval(()=>{tick().catch(e=>console.error(e))},1000);
 const html=fs.readFileSync(path.join(__dirname,"index.html"),"utf8").replace("__TOKEN__",token);
 const research=require("./research-server.cjs")({dir,cfg,runCommand,validRunner,token,html:fs.readFileSync(path.join(__dirname,"research.html"),"utf8"),crypto,fs,path,json});
+function storageUnavailable(res){return json(res,503,{error:"任務狀態暫時無法寫入，這個操作未儲存；請待恢復後重試。"})}
 function json(res,code,obj){res.writeHead(code,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"});res.end(JSON.stringify(obj))}
 async function body(req){let s="";for await(const c of req){s+=c;if(s.length>1000000)throw Error("Request too large")}return JSON.parse(s||"{}")}
 http.createServer(async(req,res)=>{try{
@@ -75,15 +76,23 @@ http.createServer(async(req,res)=>{try{
  if(req.method!=="POST"||req.headers.origin!=="http://"+host+":"+port)return json(res,403,{error:"Invalid origin"});
  const b=await body(req);
  if(req.url.startsWith("/research/"))return research(req,res,b);
- if(checkpointPending)return json(res,503,{error:"任務狀態暫時無法寫入；資料寫入恢復後會繼續。"});
- if(req.url==="/new"){const j={...make(b),id:crypto.randomUUID()};jobs.push(j);save();return json(res,201,j)}
- const j=jobs.find(x=>x.id===b.id);if(!j)return json(res,404,{error:"Not found"});
+ if(checkpointPending)return storageUnavailable(res);
+ if(req.url==="/new"){
+  const j={...make(b),id:crypto.randomUUID()};
+  if(!saveCheckpoint([...jobs,j]))return storageUnavailable(res);
+  jobs.push(j);return json(res,201,j);
+ }
+ const current=jobs.find(x=>x.id===b.id);if(!current)return json(res,404,{error:"Not found"});
+ // Build the change off the live object. An in-flight runner still holds current.
+ const j={...current};
  if(req.url==="/pause"){if(j.status==="running")j.pauseRequested=true;else if(["queued","waiting"].includes(j.status))j.status="paused";}
  else if(req.url==="/extend"){Object.assign(j,extend(j,b.rounds));if(j.status==="queued")delete j.reason;}
  else if(req.url==="/resume"){if(["paused","blocked","waiting"].includes(j.status)){if(j.reason==="達輪次上限，未完成")throw Error("已達上限，請追加輪次");if(j.resumeNeedsAck&&b.confirm!==true)throw Error("先確認上一輪未送出，或已核對外部變更且可安全重跑");j.status="queued";delete j.reason;delete j.resumeNeedsAck;delete j.pauseRequested;}}
  else if(req.url==="/submit"){if(j.status!=="waiting"||j.demo||command(j))throw Error("Only manual waiting stage can submit");if(b.revision!==j.history.length)return json(res,409,{error:"此結果屬於舊階段或輪次，請更新後再提交。"});const r=j.phase==="work"?String(b.result):JSON.parse(b.result);if(j.phase==="verify"){if(b.confirm!==true)throw Error("人工驗證需明確確認");r.evidence="人工確認（非自動測試）: "+r.evidence;r.manual=true}const next=step(j,j.phase,r);delete next.reason;delete j.reason;Object.assign(j,next)}
  else return json(res,404,{error:"Unknown action"});
- save();return json(res,200,j);
+ if(!saveCheckpoint(jobs.map(x=>x===current?j:x)))return storageUnavailable(res);
+ for(const key of Object.keys(current))if(!Object.hasOwn(j,key))delete current[key];
+ Object.assign(current,j);return json(res,200,current);
  }catch(e){json(res,400,{error:String(e.message)})}
 }).listen(port,host,()=>{
  const url="http://"+host+":"+port;
