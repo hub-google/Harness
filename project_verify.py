@@ -1,6 +1,13 @@
 """Independent project verifier; command must be explicitly configured by the user."""
 import json, subprocess, sys, pathlib, os
-from account_runner import clean_env
+# Independent verification needs executable lookup, locale, and temporary
+# directories, not Gateway bearer tokens or inherited credential variables.
+def clean_env():
+    names = {"PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+             "PATHEXT", "TEMP", "TMP", "TMPDIR", "LANG", "LANGUAGE"}
+    return {key: value for key, value in os.environ.items()
+            if key.upper() in names or key.upper().startswith("LC_")}
+
 def main():
     workspace=pathlib.Path(sys.argv[1]).resolve()
     command=sys.argv[2:]

@@ -30,4 +30,4 @@ jobs:
         run: python3 -m unittest colab_panel_test
 
       - name: Authorized web gateway contracts (fixtures only)
-        run: python3 -m unittest web_gateway_test
+        run: python3 -m unittest web_gateway_test web_gateway_e2e_test
