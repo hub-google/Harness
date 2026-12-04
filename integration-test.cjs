@@ -10,6 +10,9 @@ async function main(){
  const list=()=>req("/research/jobs");const find=async id=>(await list()).find(x=>x.id===id);
  try{
   await start();assert.equal((await fetch(base+"/research/jobs")).status,403);
+  assert.deepEqual((await req("/health")).providers,{GPT:false,Gemini:false});
+  const job=await req("/new",{goal:"interruption test",criteria:["test"],worker:"GPT",reviewer:"Gemini"},201);
+  await until(async()=>(await req("/jobs")).find(j=>j.id===job.id&&j.status==="waiting"));
   const baseInput={goal:"test theorem",criteria:["C"],lanes:3,rounds:3,hours:1};
   const demo=await req("/research/new",{...baseInput,demo:true},201);
   const done=await until(async()=>{const p=await find(demo.id);return p.status==="done"&&p});assert.equal(done.demo,true);assert.ok(done.winner);assert.equal(done.lanes.find(l=>l.id===done.winner).round,2);
@@ -22,7 +25,25 @@ async function main(){
   await req("/research/submit",{id:p.id,laneId:lane.id,revision:p.lanes[0].revision,result:{pass:true,checks:{C1:true},findings:""}});
   p=await until(async()=>{const p=await find(real.id);return p.lanes[0].status==="waiting"&&p.lanes[0].phase==="verify"&&p});
   await req("/research/submit",{id:p.id,laneId:lane.id,revision:p.lanes[0].revision,result:{passed:true,evidence:"fake"}},400);
-  await stop();await start();p=await find(real.id);assert.equal(p.lanes[0].phase,"verify");assert.notEqual(p.status,"done");
+  await stop();
+  const jobFile=path.join(tmp,"jobs.json");
+  const savedJobs=JSON.parse(fs.readFileSync(jobFile,"utf8"));
+  savedJobs.find(j=>j.id===job.id).status="running";
+  fs.writeFileSync(jobFile,JSON.stringify(savedJobs));
+  const store=require("./research-store.cjs").open(tmp);
+  const interrupted=store.projects.find(p=>p.id===real.id);
+  interrupted.lanes[1].status="running";
+  store.save(store.projects);
+  await start();p=await find(real.id);assert.equal(p.lanes[0].phase,"verify");assert.notEqual(p.status,"done");
+  assert.equal(p.lanes[1].status,"blocked");
+  assert.equal(p.lanes[1].resumeNeedsAck,true);
+  await req("/research/resume",{id:real.id},400);
+  const restoredJob=(await req("/jobs")).find(j=>j.id===job.id);
+  assert.equal(restoredJob.status,"blocked");assert.equal(restoredJob.resumeNeedsAck,true);
+  await req("/resume",{id:job.id},400);
+  await req("/resume",{id:job.id,confirm:true});
+  await req("/research/resume",{id:real.id,confirm:true});
+  console.log("PASS restart blocks uncertain requests; recovery requires explicit acknowledgement");
   const full=await req("/research/export",{id:p.id});assert.equal(full.lanes[0].history.length,2);
   console.log("PASS research HTTP demo, stale result, manual verifier rejection, persistence, export");
  }finally{await stop();fs.rmSync(tmp,{recursive:true,force:true})}
