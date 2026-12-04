@@ -82,6 +82,19 @@ async function main(){
     const r=JSON.parse(fs.readFileSync(0,"utf8"));
     if(process.argv[3])fs.appendFileSync(process.argv[3],r.role+"\\n");
     function send(value){process.stdout.write(JSON.stringify(value))}
+    function split(stream,value,needle){
+      const raw=Buffer.from(value),cut=raw.indexOf(Buffer.from(needle))+1;
+      stream.write(raw.subarray(0,cut),()=>setTimeout(()=>stream.write(raw.subarray(cut)),180));
+    }
+    if(r.role==="work"&&r.prompt.includes("Harness unicode stdout")){
+      split(process.stdout,JSON.stringify("已保存中文🙂"),"中");return;
+    }
+    if(r.role==="work"&&r.prompt.includes("Harness unicode stderr")){
+      process.exitCode=3;split(process.stderr,"測試錯誤：中文🙂","🙂");return;
+    }
+    if(r.role==="work"&&r.prompt.includes("Harness unicode overflow")){
+      send("x".repeat(1000001));return;
+    }
     if(r.role==="work"){
       const timer=setInterval(()=>{if(fs.existsSync(process.argv[2])){clearInterval(timer);send("local work fixture")}},30);
     }else if(r.role==="verify"){send({passed:true,evidence:"local verifier fixture"})}
@@ -133,7 +146,7 @@ async function main(){
   `);
   const counted=[...cmd,calls];
   fs.writeFileSync(config,JSON.stringify({providers:{GPT:counted,Gemini:counted},verify:counted,timeoutMs:10000}));
-  for(const mode of process.env.POST_CHECKPOINT_TEST_MODE?[]:process.env.CHECKPOINT_TEST_MODE?[process.env.CHECKPOINT_TEST_MODE]:["start","finish","crash"]){
+  for(const mode of process.env.POST_CHECKPOINT_TEST_MODE||process.env.RUNNER_UTF8_TEST_MODE?[]:process.env.CHECKPOINT_TEST_MODE?[process.env.CHECKPOINT_TEST_MODE]:["start","finish","crash"]){
     const checkpointDir=path.join(tmp,"checkpoint-"+mode);
     fs.rmSync(hit,{force:true});fs.rmSync(calls,{force:true});fs.writeFileSync(faultFile,mode);
     await start(checkpointDir,config,preload);
@@ -175,7 +188,7 @@ async function main(){
   const roles=()=>fs.existsSync(calls)?fs.readFileSync(calls,"utf8").trim().split("\n"):[];
   const waitForDone=id=>until(async()=>(await all()).find(j=>j.id===id&&j.status==="done"));
   for(const mode of process.env.POST_CHECKPOINT_TEST_MODE?[process.env.POST_CHECKPOINT_TEST_MODE]:["request-new","request-pause"]){
-    if(process.env.CHECKPOINT_TEST_MODE)break;
+    if(process.env.CHECKPOINT_TEST_MODE||process.env.RUNNER_UTF8_TEST_MODE)break;
     fs.rmSync(calls,{force:true});fs.rmSync(hit,{force:true});
     await start(path.join(tmp,mode),config,preload);
     if(mode==="request-new"){
@@ -206,6 +219,25 @@ async function main(){
       console.log("PASS failed pause does not affect the in-flight runner or the next phase");
     }
     await stop();
+  }
+
+  if(!process.env.CHECKPOINT_TEST_MODE&&!process.env.POST_CHECKPOINT_TEST_MODE){
+    await start(path.join(tmp,"unicode-runner"),config,preload);
+    for(const mode of process.env.RUNNER_UTF8_TEST_MODE?[process.env.RUNNER_UTF8_TEST_MODE]:["stdout","stderr","overflow"]){
+      const job=await req("/new",seed("Harness unicode "+mode),201);
+      const result=await until(async()=>(await all()).find(j=>j.id===job.id&&["done","blocked"].includes(j.status)));
+      if(mode==="stdout"){
+        assert.equal(result.status,"done");
+        assert.equal(result.history[0].result,"已保存中文🙂","valid split UTF-8 stdout was corrupted");
+      }else{
+        assert.equal(result.status,"blocked");
+        assert.equal(result.resumeNeedsAck,true);
+        assert.deepEqual(result.history,[]);
+        if(mode==="stderr")assert.ok(result.reason.endsWith("測試錯誤：中文🙂"),"valid split UTF-8 stderr was corrupted");
+        else assert.match(result.reason,/Runner response exceeded 1000000 characters/);
+      }
+      console.log("PASS runner "+mode+" preserves valid UTF-8 or rejects oversized output without publishing it");
+    }
   }
  }finally{await stop();fs.rmSync(tmp,{recursive:true,force:true})}
 }
