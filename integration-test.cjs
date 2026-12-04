@@ -6,7 +6,7 @@ async function main(){
  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"harness-test-"));const socket=net.createServer();await new Promise(r=>socket.listen(0,"127.0.0.1",r));const port=socket.address().port;await new Promise(r=>socket.close(r));const base="http://127.0.0.1:"+port;let child,token;
  async function start(dataDir=tmp,config="",preload){child=spawn(process.execPath,[...(preload?["--require",preload]:[]),path.join(__dirname,"server.cjs")],{env:{...process.env,HARNESS_PORT:String(port),HARNESS_DATA:dataDir,HARNESS_CONFIG:config},stdio:"ignore"});token=await until(async()=>{const r=await fetch(base+"/research");if(!r.ok)return null;return (await r.text()).match(/const token="([a-f0-9]+)"/)?.[1]})}
  async function stop(){if(!child||child.exitCode!==null)return;const done=new Promise(r=>child.once("exit",r));child.kill();await done;}
- async function req(route,data,expected=200){const r=await fetch(base+route,{method:data?"POST":"GET",headers:{"X-Harness-Token":token,"Content-Type":"application/json","Origin":base},body:data?JSON.stringify(data):undefined});const j=await r.json();assert.equal(r.status,expected,JSON.stringify(j));return j}
+ async function req(route,data,expected=200){const r=await fetch(base+route,{method:data?"POST":"GET",headers:{"X-Harness-Token":token,"Content-Type":"application/json","Origin":base},body:data?JSON.stringify(data):undefined});const j=await r.json();if(Array.isArray(expected))assert.ok(expected.includes(r.status),JSON.stringify(j));else assert.equal(r.status,expected,JSON.stringify(j));return j}
  const list=()=>req("/research/jobs");const find=async id=>(await list()).find(x=>x.id===id);
  try{
   await start();assert.equal((await fetch(base+"/research/jobs")).status,403);
@@ -118,7 +118,12 @@ async function main(){
       const fault=path.join(__dirname,"checkpoint-fault");
       if(typeof file==="string"&&path.basename(file)==="jobs.json.tmp"&&fs.existsSync(fault)){
         const mode=fs.readFileSync(fault,"utf8"),state=JSON.parse(body);
-        if(state.some(j=>j.goal==="checkpoint recovery"&&(mode==="start"?j.status==="running"&&j.phase==="work":j.status==="queued"&&j.phase==="verify"))){
+        const matches=j=>{
+          if(mode==="request-new")return j.goal==="rejected creation";
+          if(mode==="request-pause")return j.goal==="rejected pause"&&j.pauseRequested===true;
+          return j.goal==="checkpoint recovery"&&(mode==="start"?j.status==="running"&&j.phase==="work":j.status==="queued"&&j.phase==="verify");
+        };
+        if(state.some(matches)){
           original(path.join(__dirname,"checkpoint-hit"),mode);
           throw Object.assign(Error("synthetic checkpoint failure"),{code:"EIO"});
         }
@@ -128,7 +133,7 @@ async function main(){
   `);
   const counted=[...cmd,calls];
   fs.writeFileSync(config,JSON.stringify({providers:{GPT:counted,Gemini:counted},verify:counted,timeoutMs:10000}));
-  for(const mode of process.env.CHECKPOINT_TEST_MODE?[process.env.CHECKPOINT_TEST_MODE]:["start","finish","crash"]){
+  for(const mode of process.env.POST_CHECKPOINT_TEST_MODE?[]:process.env.CHECKPOINT_TEST_MODE?[process.env.CHECKPOINT_TEST_MODE]:["start","finish","crash"]){
     const checkpointDir=path.join(tmp,"checkpoint-"+mode);
     fs.rmSync(hit,{force:true});fs.rmSync(calls,{force:true});fs.writeFileSync(faultFile,mode);
     await start(checkpointDir,config,preload);
@@ -161,6 +166,45 @@ async function main(){
     assert.deepEqual(invocations(),["work","verify","review"]);
     assert.deepEqual(state.history.map(x=>x.phase),["work","verify","review"]);
     console.log("PASS "+mode+" checkpoint error recovers without executing any phase twice");
+    await stop();
+  }
+
+  const seed=goal=>({goal,criteria:["test"],worker:"GPT",reviewer:"Gemini"});
+  const all=()=>req("/jobs");
+  const quiet=()=>until(async()=>!(await req("/health")).checkpointPending);
+  const roles=()=>fs.existsSync(calls)?fs.readFileSync(calls,"utf8").trim().split("\n"):[];
+  const waitForDone=id=>until(async()=>(await all()).find(j=>j.id===id&&j.status==="done"));
+  for(const mode of process.env.POST_CHECKPOINT_TEST_MODE?[process.env.POST_CHECKPOINT_TEST_MODE]:["request-new","request-pause"]){
+    if(process.env.CHECKPOINT_TEST_MODE)break;
+    fs.rmSync(calls,{force:true});fs.rmSync(hit,{force:true});
+    await start(path.join(tmp,mode),config,preload);
+    if(mode==="request-new"){
+      fs.writeFileSync(faultFile,mode);
+      await req("/new",seed("rejected creation"),[400,503]);
+      assert.ok(fs.existsSync(hit),"creation write failure was injected");
+      assert.deepEqual(await all(),[],"failed creation must not leave a ghost task");
+      assert.deepEqual(roles(),[]);
+      assert.equal((await req("/health")).checkpointPending,true);
+      fs.rmSync(faultFile);await quiet();
+      const j=await req("/new",seed("rejected creation"),201);
+      await waitForDone(j.id);
+      assert.equal((await all()).length,1);
+      assert.deepEqual(roles(),["work","verify","review"]);
+      console.log("PASS failed creation can be retried with exactly one job and one runner call per phase");
+    }else{
+      fs.rmSync(gate);
+      const j=await req("/new",seed("rejected pause"),201);
+      await until(async()=>roles().includes("work"));
+      fs.writeFileSync(faultFile,mode);
+      await req("/pause",{id:j.id},[400,503]);
+      assert.ok(fs.existsSync(hit),"pause write failure was injected");
+      assert.equal((await all()).find(x=>x.id===j.id).pauseRequested,undefined,"failed pause must not latch");
+      assert.equal((await req("/health")).checkpointPending,true);
+      fs.rmSync(faultFile);await quiet();fs.writeFileSync(gate,"ready");
+      await waitForDone(j.id);
+      assert.deepEqual(roles(),["work","verify","review"]);
+      console.log("PASS failed pause does not affect the in-flight runner or the next phase");
+    }
     await stop();
   }
  }finally{await stop();fs.rmSync(tmp,{recursive:true,force:true})}
