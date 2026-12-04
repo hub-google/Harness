@@ -40,6 +40,11 @@ def submit_manual(client, stage, result, confirmed):
     job_id, revision = stage
     return client.request("/submit", {"id": job_id, "revision": revision, "result": result, "confirm": confirmed})
 
+def recovery_context(job):
+    if not job or job["status"]!="blocked" or job.get("resumeNeedsAck") is not True:
+        return None
+    return (job["id"],job["revision"],job.get("startedAt"),job.get("lastActivityAt"),job.get("reason"))
+
 class Runtime:
     def __init__(self, data_dir=None, config=None, node=None):
         self.data=pathlib.Path(data_dir or ROOT/".state").resolve()
@@ -89,13 +94,15 @@ def panel(runtime):
     result=w.HTML()
     manual=w.Textarea(description="手動回覆",layout=w.Layout(width="100%",height="120px"))
     confirm=w.Checkbox(description="已獨立查驗（人工驗證時必勾）")
+    resume_confirm=w.Checkbox(value=False,description="已核對上次請求與外部變更，可安全重新執行",layout=w.Layout(width="100%",display="none"))
     msg=w.HTML()
     def esc(x):return html.escape(str(x))
     def notice(x): msg.value=esc(x)
     updating=False
     manual_stage=None
+    resume_stage=None
     def show(*_):
-        nonlocal updating, manual_stage
+        nonlocal updating, manual_stage, resume_stage
         if updating: return
         updating=True
         try:
@@ -111,6 +118,11 @@ def panel(runtime):
                 confirm.value=False
                 manual_stage=stage
             manual.disabled=confirm.disabled=stage is None
+            next_resume=recovery_context(j)
+            if next_resume != resume_stage:
+                resume_confirm.value=False
+                resume_stage=next_resume
+            resume_confirm.layout.display="" if next_resume is not None else "none"
             if not j: result.value="尚無任務";return
             details={"狀態":j["status"],"輪次":str(j["round"])+"/"+str(j["maxRounds"]),"階段":j["phase"],"原因":j.get("reason",""),"缺失":j.get("feedback",""),"策略切換":j.get("strategyChanges",0),"最近活動":j.get("lastActivityAt",j.get("startedAt",""))}
             result.value="<h3>"+esc(("【模擬】" if j["demo"] else "")+j["goal"])+"</h3>"+ "".join("<div><b>"+esc(k)+"：</b>"+esc(v)+"</div>" for k,v in details.items())+"<details><summary>本輪指令</summary><pre style='white-space:pre-wrap'>"+esc(j.get("prompt",""))+"</pre></details>"
@@ -127,6 +139,20 @@ def panel(runtime):
     def action(route, extra=None):
         if not jobs.value: raise RuntimeError("請選擇任務")
         client.request(route,{"id":jobs.value,**(extra or {})});show()
+    def resume():
+        if not jobs.value: raise RuntimeError("請選擇任務")
+        j=next((item for item in client.request("/jobs") if item["id"]==jobs.value),None)
+        current=recovery_context(j)
+        if current != resume_stage:
+            show()
+            raise RuntimeError("任務狀態已變更，請重新查看再恢復。")
+        if current is None:
+            return action("/resume")
+        if resume_confirm.value is not True:
+            raise RuntimeError("先核對上次請求與外部變更，確定可安全重新執行，再勾選確認。")
+        client.request("/resume",{"id":current[0],"confirm":True})
+        resume_confirm.value=False
+        show()
     def submit():
         submit_manual(client, manual_stage, manual.value, confirm.value)
         show()
@@ -137,7 +163,7 @@ def panel(runtime):
             except Exception as e: notice(e)
         b.on_click(run);return b
     jobs.observe(show,names="value")
-    display(w.VBox([w.HTML("<h2>Harness｜Colab 持續執行控制台</h2><p>在 Notebook 中操作，不需本機安裝。執行器未接入時不會自動發送 AI 任務。</p>"),status,goal,criteria,w.HBox([worker,reviewer,rounds],layout=w.Layout(flex_flow="row wrap")),w.HBox([button("開始自動任務",lambda:create(False),"primary"),button("流程模擬",lambda:create(True)),button("更新狀態",show)]),jobs,result,w.HBox([button("暫停",lambda:action("/pause")),button("恢復",lambda:action("/resume")),button("匯出狀態",lambda:export())]),w.HBox([extra,button("追加輪次並接續",lambda:action("/extend",{"rounds":extra.value}))]),manual,confirm,button("提交人工回覆",submit),msg]))
+    display(w.VBox([w.HTML("<h2>Harness｜Colab 持續執行控制台</h2><p>在 Notebook 中操作，不需本機安裝。執行器未接入時不會自動發送 AI 任務。</p>"),status,goal,criteria,w.HBox([worker,reviewer,rounds],layout=w.Layout(flex_flow="row wrap")),w.HBox([button("開始自動任務",lambda:create(False),"primary"),button("流程模擬",lambda:create(True)),button("更新狀態",show)]),jobs,result,resume_confirm,w.HBox([button("暫停",lambda:action("/pause")),button("恢復",resume),button("匯出狀態",lambda:export())]),w.HBox([extra,button("追加輪次並接續",lambda:action("/extend",{"rounds":extra.value}))]),manual,confirm,button("提交人工回覆",submit),msg]))
     def export():
         from google.colab import files
         p=pathlib.Path("/content/harness-jobs-export.json")
