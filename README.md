@@ -7,13 +7,13 @@
 獨立 GitHub 專案 hub-google/Harness 的本機任務調度器。無付費 AI API 金鑰、無自動擷取消費者網站、無登入憑證匯出。不依賴 LINE 或 ChatBot 專案。
 
 ## 啟動
-Node.js 22.13+，無 npm 依賴。於此資料夾執行 `node server.cjs`，開啟 http://127.0.0.1:8765 。Windows 可執行 start.cmd。
+Node.js 22.13+，無 npm 依賴。於此資料夾執行 `node server.cjs`，開啟 http://127.0.0.1:8765 。Windows 雙擊 `start.cmd` 即可啟動本機服務並開啟控制台；Colab 為可選，不是本機版的依賴。
 測試：`node test.cjs`。按「執行模擬示範」可檢查第一輪失敗、退回、第二輪通過。模擬結果明確標示，不代表真實專案。
 建立真實任務、填入 PRD 驗收項目、指定 GPT/Gemini 執行與監督角色。相同模型使用獨立角色 ID；人工網頁交接時自行開啟不同對話。
 
 ## 自動執行
 本機工作機每秒尋找待執行任務；執行者 → 獨立驗證 → 監督者 → 不通過則自動退回。只有全部條件及驗證通過才能完成。重複三次相同缺失、輪次上限、執行錯誤時阻塞而非假裝完成。任務狀態保存在 .state/jobs.json；重啟時未確定外部副作用的執行標示阻塞。僅允許 localhost。
-預設真實任務為人工網頁交接。經服務授權的外部執行器可以透過本機設定檔接入（不限定 API；本系統沒有內建付費 API 或非官方消費者網頁自動擷取）。設定環境變數 HARNESS_CONFIG 指向本機 JSON：
+預設真實任務為人工網頁交接。經服務授權的外部執行器可以透過本機設定檔接入（不限定 API；本系統沒有內建付費 API 或非官方消費者網頁自動擷取）。放置不會提交到 Git 的 `harness.local.json`，或設定環境變數 HARNESS_CONFIG 指向本機 JSON：
 ```json
 {"providers":{"GPT":["/path/to/authorized-gpt-runner"],"Gemini":["/path/to/authorized-gemini-runner"]},"verify":["/path/to/project-verifier"],"cwd":"/path/to/workspace","timeoutMs":600000}
 ```
@@ -59,3 +59,8 @@ python web_gateway.py --gpt-endpoint https://your-gpt-adapter.example/run --gemi
 
 ## 開發監督不中斷
 重複三次相同缺失時，不再直接阻塞，而是要求執行者變更策略，直至使用者設定的輪次上限；達上限後可在 Colab 追加輪次並沿用完整進度。未知執行器錯誤、登入失效及外部副作用不明時仍阻塞，不自動重送。控制台顯示最近活動與策略切換數，並明確區分授權網頁 Gateway 模式與網頁人工交接。
+
+## 本機設定與安全續跑
+控制台顯示 GPT、Gemini 和獨立驗證器的「已設定／未設定」；這只檢查接入設定，不等於真實帳號或模型已連線。最多輪次可以在控制台追加，原任務與歷史不會被重建。換入已設定的 runner 後，先前從未開始的等待階段會在正常重啟後繼續；已送出與否不明的階段不會自行重送。
+
+若工作或研究進行中發生中斷或未知錯誤，介面會停在「需要處理」，必須先核對舊請求及外部變更，再明確確認可安全恢復。此機制也適用於到期但尚未回傳的真實研究請求；模擬不被當成模型或專案驗證。

@@ -1,13 +1,13 @@
 "use strict";
-module.exports=function install({dir,cfg,runCommand,token,html,crypto,fs,path,json}){
+module.exports=function install({dir,cfg,runCommand,validRunner,token,html,crypto,fs,path,json}){
  const C=require("./research-core.cjs"),store=require("./research-store.cjs").open(dir);
  let projects=store.projects;
  let busy=new Set();
  function save(){store.save(projects);}
- for(const p of projects){for(const l of p.lanes)if(l.status==="running"){l.status="queued";l.revision++;l.reason="研究工作中斷；重新調度純研究階段。"}C.settle(p)}save();
+ for(const p of projects){for(const l of p.lanes)if(l.status==="running"){l.status="blocked";l.revision++;l.resumeNeedsAck=true;l.reason="上次研究執行中斷；先核對原請求是否送出，再恢復。"}else if(l.status==="waiting"&&command(p,l)){l.status="queued";l.revision++;delete l.reason;}C.settle(p)}save();
  const get=id=>projects.find(p=>p.id===id);
  function put(p){const i=projects.findIndex(x=>x.id===p.id);projects[i]=p;save()}
- function command(p,l){return l.phase==="verify"?(p.candidateFormat==="lean"?cfg.leanVerify:cfg.researchVerify):cfg.providers?.[l.phase==="explore"?l.provider:l.reviewer]}
+ function command(p,l){const runner=l.phase==="verify"?(p.candidateFormat==="lean"?cfg.leanVerify:cfg.researchVerify):cfg.providers?.[l.phase==="explore"?l.provider:l.reviewer];return validRunner(runner)?runner:null;}
  function demo(p,l){if(l.phase==="explore")return {summary:"DEMO: 模擬研究紀錄",candidate:"DEMO: 候選解 "+l.round};if(l.phase==="review")return {pass:true,checks:Object.fromEntries(p.criteria.map(c=>[c.id,true])),findings:"DEMO"};return {passed:l.round>1,evidence:"DEMO: simulated verifier "+(l.round>1?"pass":"fail")}}
  async function launch(p,l){
    const key=p.id+":"+l.id,revision=++l.revision;busy.add(key);l.status="running";save();
@@ -19,7 +19,7 @@ module.exports=function install({dir,cfg,runCommand,token,html,crypto,fs,path,js
      const current=get(p.id),lane=current?.lanes.find(x=>x.id===l.id);
      if(current&&lane?.revision===revision&&lane.status==="running"&&["active","paused"].includes(current.status)){
        // Unknown provider/verification failures must not produce rapid repeated submissions.
-       lane.failures=(lane.failures||0)+1;lane.reason=String(e.message).slice(0,3000);lane.status="blocked";C.settle(current);save();
+       lane.failures=(lane.failures||0)+1;lane.reason=String(e.message).slice(0,3000);lane.status="blocked";if(!current.demo)lane.resumeNeedsAck=true;C.settle(current);save();
      }
    }finally{busy.delete(key)}
  }
@@ -41,7 +41,7 @@ module.exports=function install({dir,cfg,runCommand,token,html,crypto,fs,path,js
    const p=get(b.id);if(!p)throw Error("Unknown project");
    if(req.url==="/research/extend"){const next=C.extend(p,b);put(next);json(res,200,next);return true;}
    if(req.url==="/research/pause"){if(p.status==="active")p.status="paused";}
-   else if(req.url==="/research/resume"){if(!["paused","blocked","active"].includes(p.status)||Date.now()>=p.deadline)throw Error("Research budget exhausted or completed");p.status="active";for(const l of p.lanes)if(["blocked","waiting"].includes(l.status)){l.status="queued";l.revision++;l.failures=0;delete l.reason}}
+   else if(req.url==="/research/resume"){if(!["paused","blocked","active"].includes(p.status)||Date.now()>=p.deadline)throw Error("Research budget exhausted or completed");if(p.lanes.some(l=>l.status==="blocked"&&l.resumeNeedsAck)&&b.confirm!==true)throw Error("先確認上一輪未送出，或已核對外部變更且可安全重跑");p.status="active";delete p.reason;for(const l of p.lanes)if(["blocked","waiting"].includes(l.status)){l.status="queued";l.revision++;l.failures=0;delete l.reason;delete l.resumeNeedsAck}}
    else if(req.url==="/research/submit"){
      const l=p.lanes.find(x=>x.id===b.laneId);if(p.demo||p.status!=="active"||!l||l.status!=="waiting"||l.phase==="verify"||command(p,l))throw Error("Only manual web research or review accepts a response");
      const next=C.step(p,l.id,b.revision,b.result);put(next);json(res,200,next);return true;

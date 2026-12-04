@@ -8,12 +8,14 @@ try{fs.writeFileSync(lock,String(process.pid),{flag:"wx",mode:0o600});}catch(e){
 function unlock(){try{fs.unlinkSync(lock)}catch{}}
 process.on("exit",unlock);process.on("SIGINT",()=>process.exit(0));process.on("SIGTERM",()=>process.exit(0));
 let jobs=fs.existsSync(db)?JSON.parse(fs.readFileSync(db,"utf8")):[];
-const cfg=process.env.HARNESS_CONFIG?JSON.parse(fs.readFileSync(process.env.HARNESS_CONFIG,"utf8")):{};
+const configPath=process.env.HARNESS_CONFIG||path.join(__dirname,"harness.local.json");
+const cfg=(process.env.HARNESS_CONFIG||fs.existsSync(configPath))?JSON.parse(fs.readFileSync(configPath,"utf8")):{};
+const validRunner=cmd=>Array.isArray(cmd)&&cmd.length>0&&cmd.every(a=>typeof a==="string"&&a.trim());
 function save(){const tmp=db+".tmp";fs.writeFileSync(tmp,JSON.stringify(jobs,null,2),{mode:0o600});fs.renameSync(tmp,db);}
-for(const j of jobs){if(j.status==="running"){j.status="blocked";j.reason="上次執行中斷，先核對外部變更再恢復。";}}save();
+for(const j of jobs){if(j.status==="running"){j.status="blocked";j.reason="上次執行中斷，先核對外部變更再恢復。";j.resumeNeedsAck=true;}else if(j.status==="waiting"&&command(j)){j.status="queued";delete j.reason;}}save();
 const token=crypto.randomBytes(24).toString("hex");
 const providers={GPT:"https://chatgpt.com/",Gemini:"https://gemini.google.com/app"};
-function command(j){return j.phase==="verify"?cfg.verify:cfg.providers?.[j.phase==="work"?j.worker:j.reviewer]}
+function command(j){const runner=j.phase==="verify"?cfg.verify:cfg.providers?.[j.phase==="work"?j.worker:j.reviewer];return validRunner(runner)?runner:null;}
 function prompt(j){
  const requirements=j.criteria.map(c=>c.id+" "+c.label).join("\n");
  const base="目標："+j.goal+"\n固定驗收標準：\n"+requirements+"\n第 "+j.round+" 輪。\n";
@@ -32,17 +34,18 @@ function runCommand(args,input){return new Promise((resolve,reject)=>{
 let active=false;
 async function tick(){
  if(active)return;const j=jobs.find(x=>x.status==="queued");if(!j)return;
- if(!j.demo&&!command(j)){j.status="waiting";save();return;}
+ if(!j.demo&&!command(j)){j.status="waiting";j.reason=j.phase==="verify"?"未設定獨立驗證器；自動工作暫停。":"本輪模型未設定授權網頁連線；自動工作暫停。";save();return;}
+ delete j.reason;
  active=true;j.status="running";j.startedAt=new Date().toISOString();save();
  try{
   const result=j.demo?demo(j):await runCommand(command(j),{jobId:j.id,role:j.phase,provider:j.phase==="work"?j.worker:j.phase==="review"?j.reviewer:null,sessionId:j.id+":"+j.phase,round:j.round,prompt:prompt(j),criteria:j.criteria,verification:j.verification});
   const next=step(j,j.phase,result);if(j.pauseRequested&&next.status==="queued")next.status="paused";delete next.pauseRequested;Object.assign(j,next);
- }catch(e){j.status="blocked";j.reason=String(e.message).slice(0,3000)}
+ }catch(e){j.status="blocked";j.reason=String(e.message).slice(0,3000);if(!j.demo)j.resumeNeedsAck=true;}
  finally{j.lastActivityAt=new Date().toISOString();save();active=false;}
 }
 setInterval(()=>{tick().catch(e=>console.error(e))},1000);
 const html=fs.readFileSync(path.join(__dirname,"index.html"),"utf8").replace("__TOKEN__",token);
-const research=require("./research-server.cjs")({dir,cfg,runCommand,token,html:fs.readFileSync(path.join(__dirname,"research.html"),"utf8"),crypto,fs,path,json});
+const research=require("./research-server.cjs")({dir,cfg,runCommand,validRunner,token,html:fs.readFileSync(path.join(__dirname,"research.html"),"utf8"),crypto,fs,path,json});
 function json(res,code,obj){res.writeHead(code,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"});res.end(JSON.stringify(obj))}
 async function body(req){let s="";for await(const c of req){s+=c;if(s.length>1000000)throw Error("Request too large")}return JSON.parse(s||"{}")}
 http.createServer(async(req,res)=>{try{
@@ -51,7 +54,7 @@ http.createServer(async(req,res)=>{try{
  if(req.method==="GET"&&req.url==="/research")return research(req,res);
  if(req.headers["x-harness-token"]!==token)return json(res,403,{error:"Unauthorized"});
  if(req.method==="GET"&&req.url==="/research/jobs")return research(req,res);
- if(req.method==="GET"&&req.url==="/health")return json(res,200,{providers:Object.fromEntries(Object.keys(providers).map(p=>[p,Array.isArray(cfg.providers?.[p])&&cfg.providers[p].length>0])),verifier:Array.isArray(cfg.verify)&&cfg.verify.length>0,mode:cfg.providerMode||"authorized-external-or-manual",active});
+ if(req.method==="GET"&&req.url==="/health")return json(res,200,{providers:Object.fromEntries(Object.keys(providers).map(p=>[p,validRunner(cfg.providers?.[p])])),verifier:validRunner(cfg.verify),mode:cfg.providerMode||"authorized-external-or-manual",active});
  if(req.method==="GET"&&req.url==="/jobs")return json(res,200,jobs.map(j=>({...j,prompt:prompt(j),web:providers[j.phase==="work"?j.worker:j.reviewer]})));
  if(req.method!=="POST"||req.headers.origin!=="http://"+host+":"+port)return json(res,403,{error:"Invalid origin"});
  const b=await body(req);
@@ -60,9 +63,16 @@ http.createServer(async(req,res)=>{try{
  const j=jobs.find(x=>x.id===b.id);if(!j)return json(res,404,{error:"Not found"});
  if(req.url==="/pause"){if(j.status==="running")j.pauseRequested=true;else if(["queued","waiting"].includes(j.status))j.status="paused";}
  else if(req.url==="/extend"){Object.assign(j,extend(j,b.rounds));if(j.status==="queued")delete j.reason;}
- else if(req.url==="/resume"){if(["paused","blocked","waiting"].includes(j.status)){if(j.reason==="達輪次上限，未完成")throw Error("已達上限，請追加輪次");j.status="queued";delete j.reason;}}
- else if(req.url==="/submit"){if(j.status!=="waiting"||j.demo||command(j))throw Error("Only manual waiting stage can submit");const r=j.phase==="work"?String(b.result):JSON.parse(b.result);if(j.phase==="verify"){if(b.confirm!==true)throw Error("人工驗證需明確確認");r.evidence="人工確認（非自動測試）: "+r.evidence;r.manual=true}const next=step(j,j.phase,r);Object.assign(j,next)}
+ else if(req.url==="/resume"){if(["paused","blocked","waiting"].includes(j.status)){if(j.reason==="達輪次上限，未完成")throw Error("已達上限，請追加輪次");if(j.resumeNeedsAck&&b.confirm!==true)throw Error("先確認上一輪未送出，或已核對外部變更且可安全重跑");j.status="queued";delete j.reason;delete j.resumeNeedsAck;}}
+ else if(req.url==="/submit"){if(j.status!=="waiting"||j.demo||command(j))throw Error("Only manual waiting stage can submit");const r=j.phase==="work"?String(b.result):JSON.parse(b.result);if(j.phase==="verify"){if(b.confirm!==true)throw Error("人工驗證需明確確認");r.evidence="人工確認（非自動測試）: "+r.evidence;r.manual=true}const next=step(j,j.phase,r);delete next.reason;delete j.reason;Object.assign(j,next)}
  else return json(res,404,{error:"Unknown action"});
  save();return json(res,200,j);
  }catch(e){json(res,400,{error:String(e.message)})}
-}).listen(port,host,()=>console.log("Monster Harness: http://"+host+":"+port));
+}).listen(port,host,()=>{
+ const url="http://"+host+":"+port;
+ console.log("Monster Harness: "+url);
+ if(process.argv.includes("--open-browser")&&process.platform==="win32"){
+  const browser=spawn("explorer.exe",[url],{shell:false,detached:true,stdio:"ignore"});
+  browser.on("error",()=>console.warn("請手動開啟 "+url));browser.unref();
+ }
+});

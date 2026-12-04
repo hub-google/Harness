@@ -9,7 +9,14 @@ async function main(){
   const end=Date.now()+10000;while(Date.now()<end){try{if((await fetch(base)).ok)break}catch{}await new Promise(r=>setTimeout(r,100));}
   browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1440,height:1000},acceptDownloads:true});const page=await context.newPage();
   const errors=[];page.on("pageerror",e=>errors.push(e.message));
-  await page.goto(base);await page.getByRole("link",{name:"開啟多代理研究中心 →"}).click();await page.waitForURL("**/research");
+  await page.goto(base);await page.getByText("GPT：未設定｜Gemini：未設定｜獨立驗證器：未設定",{exact:true}).waitFor();
+  await page.locator("#goal").fill("UI 驗收：追加開發輪次");await page.locator("#rounds").fill("1");await page.locator("#demo").click();
+  const job=page.locator("#jobs > section").filter({has:page.getByRole("heading",{name:"[模擬] UI 驗收：追加開發輪次",exact:true})});
+  await job.getByText("達輪次上限，未完成",{exact:true}).waitFor({timeout:15000});
+  page.once("dialog",dialog=>dialog.accept("1"));
+  await job.getByRole("button",{name:"追加輪次",exact:true}).click();
+  await job.getByText("第 2 輪 / 2 · done · review",{exact:true}).waitFor({timeout:15000});
+  await page.getByRole("link",{name:"開啟多代理研究中心 →"}).click();await page.waitForURL("**/research");
   await page.locator("#goal").fill("UI 驗收：研究工作流程示範");await page.locator("#criteria").fill("完整證明\n獨立驗證");await page.locator("#lanes").fill("4");
   await page.locator("#demo").click();await page.getByText("驗證完成分支：",{exact:false}).waitFor({timeout:15000});
   assert.equal(await page.locator("#projects article").count(),4);assert.ok(await page.getByText("[模擬] UI 驗收：研究工作流程示範",{exact:true}).isVisible());

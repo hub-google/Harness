@@ -17,7 +17,7 @@ module.exports=(function core(){
   }
   function settle(p,now=Date.now()){
     if(p.status==="done")return p;
-    if(now>=p.deadline){p.status="exhausted";p.reason="時間預算耗盡，尚無經驗證的完整成果";for(const l of p.lanes)if(l.status==="running"){l.status="queued";l.revision++;l.reason="截止時工作尚未回傳，原結果已失效。";}return p;}
+    if(now>=p.deadline){p.status="exhausted";p.reason="時間預算耗盡，尚無經驗證的完整成果";for(const l of p.lanes)if(l.status==="running"){l.status=p.demo?"queued":"blocked";l.revision++;if(!p.demo)l.resumeNeedsAck=true;l.reason="截止時工作尚未回傳；原結果已失效，重跑前確認原請求是否送出。";}return p;}
     if(p.status==="paused")return p;
     if(p.lanes.every(l=>["exhausted","blocked"].includes(l.status))){p.status=p.lanes.some(l=>l.status==="blocked")?"blocked":"exhausted";p.reason="沒有可執行的研究分支，尚未完成";}
     else {p.status="active";delete p.reason}
