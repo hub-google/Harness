@@ -55,7 +55,7 @@ Colab Notebook 可設定自建 HTTPS Gateway，Harness 統一傳送 GPT / Gemini
 python web_gateway.py --gpt-endpoint https://your-gpt-adapter.example/run --gemini-endpoint https://your-gemini-adapter.example/run
 ```
 此命令是自建 Gateway 伺服器，不是 AI CLI。Colab 如使用同一執行階段的 gateway 可填 http://127.0.0.1:8766/v1/harness/run；若不同機器需自己控制的 HTTPS gateway。上游範例網域不是可用服務。
-**尚缺：** ChatGPT/Gemini 消費者網頁的實際授權 adapter、真實帳號端到端、長時間執行驗收。未取得授權不得擷取消費者網頁輸出或使用私人端點。測試 `python -m unittest web_gateway_test` 只驗證自建 HTTP 傳輸，非真實 AI。
+**尚缺：** ChatGPT/Gemini 消費者網頁的實際授權 adapter、真實帳號端到端、長時間執行驗收。未取得授權不得擷取消費者網頁輸出或使用私人端點。測試 `python -m unittest web_gateway_test web_gateway_e2e_test` 使用兩個本機假網頁接入端點，驗證實際 Harness 工作機、Gateway 分流、GPT／Gemini 角色交換、會話隔離、獨立驗證器及不明失敗不重送；不包含真實 AI 帳號或網頁連線。
 
 ## 開發監督不中斷
 重複三次相同缺失時，不再直接阻塞，而是要求執行者變更策略，直至使用者設定的輪次上限；達上限後可在 Colab 追加輪次並沿用完整進度。未知執行器錯誤、登入失效及外部副作用不明時仍阻塞，不自動重送。控制台顯示最近活動與策略切換數，並明確區分授權網頁 Gateway 模式與網頁人工交接。
