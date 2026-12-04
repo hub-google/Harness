@@ -13,6 +13,33 @@ async function main(){
   assert.deepEqual((await req("/health")).providers,{GPT:false,Gemini:false});
   const job=await req("/new",{goal:"interruption test",criteria:["test"],worker:"GPT",reviewer:"Gemini"},201);
   await until(async()=>(await req("/jobs")).find(j=>j.id===job.id&&j.status==="waiting"));
+
+  // A valid work result may itself be JSON with verification-shaped fields.
+  const manual=await req("/new",{goal:"manual stage replay",criteria:["test"],worker:"GPT",reviewer:"Gemini"},201);
+  const development=async()=> (await req("/jobs")).find(j=>j.id===manual.id);
+  const waiting=phase=>until(async()=>{const j=await development();return j.status==="waiting"&&j.phase===phase&&j});
+  const work=await waiting("work");
+  const submit={id:manual.id,revision:work.revision,confirm:true,result:'{"passed":true,"evidence":"work text is not verification"}'};
+  assert.equal(work.revision,0);
+  await req("/submit",submit);
+  const verify=await waiting("verify");
+  assert.equal(verify.revision,1);
+  await stop();await start();
+  assert.equal((await waiting("verify")).revision,verify.revision);
+  await req("/submit",submit,409);
+  await req("/submit",{id:manual.id,confirm:true,result:submit.result},409);
+  let m=await development();
+  assert.equal(m.phase,"verify");assert.equal(m.verification,null);assert.equal(m.history.length,1);
+  const verified=JSON.stringify({passed:true,evidence:"intentional manual test"});
+  await req("/submit",{id:manual.id,revision:verify.revision,confirm:true,result:verified});
+  const review=await waiting("review");
+  assert.equal(review.revision,2);
+  await req("/submit",{id:manual.id,revision:review.revision,result:JSON.stringify({pass:false,checks:{C1:false},findings:"retry"})});
+  m=await waiting("work");
+  assert.equal(m.round,2);assert.equal(m.revision,3);
+  await req("/submit",submit,409);
+  assert.equal((await development()).history.length,3);
+  console.log("PASS development HTTP rejects stale stage/round submissions after restart without changing the job");
   const baseInput={goal:"test theorem",criteria:["C"],lanes:3,rounds:3,hours:1};
   const demo=await req("/research/new",{...baseInput,demo:true},201);
   const done=await until(async()=>{const p=await find(demo.id);return p.status==="done"&&p});assert.equal(done.demo,true);assert.ok(done.winner);assert.equal(done.lanes.find(l=>l.id===done.winner).round,2);
