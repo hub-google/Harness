@@ -34,6 +34,12 @@ class Client:
             except Exception: msg=str(e)
             raise RuntimeError(msg) from e
 
+def submit_manual(client, stage, result, confirmed):
+    if stage is None:
+        raise RuntimeError("沒有可提交人工回覆的階段")
+    job_id, revision = stage
+    return client.request("/submit", {"id": job_id, "revision": revision, "result": result, "confirm": confirmed})
+
 class Runtime:
     def __init__(self, data_dir=None, config=None, node=None):
         self.data=pathlib.Path(data_dir or ROOT/".state").resolve()
@@ -87,8 +93,9 @@ def panel(runtime):
     def esc(x):return html.escape(str(x))
     def notice(x): msg.value=esc(x)
     updating=False
+    manual_stage=None
     def show(*_):
-        nonlocal updating
+        nonlocal updating, manual_stage
         if updating: return
         updating=True
         try:
@@ -98,6 +105,12 @@ def panel(runtime):
             if list(jobs.options)!=options: jobs.options=options
             if selected in [j["id"] for j in records]: jobs.value=selected
             j=next((x for x in records if x["id"]==jobs.value),None)
+            stage=(j["id"], j["revision"]) if j and j["status"]=="waiting" else None
+            if stage != manual_stage:
+                manual.value=""
+                confirm.value=False
+                manual_stage=stage
+            manual.disabled=confirm.disabled=stage is None
             if not j: result.value="尚無任務";return
             details={"狀態":j["status"],"輪次":str(j["round"])+"/"+str(j["maxRounds"]),"階段":j["phase"],"原因":j.get("reason",""),"缺失":j.get("feedback",""),"策略切換":j.get("strategyChanges",0),"最近活動":j.get("lastActivityAt",j.get("startedAt",""))}
             result.value="<h3>"+esc(("【模擬】" if j["demo"] else "")+j["goal"])+"</h3>"+ "".join("<div><b>"+esc(k)+"：</b>"+esc(v)+"</div>" for k,v in details.items())+"<details><summary>本輪指令</summary><pre style='white-space:pre-wrap'>"+esc(j.get("prompt",""))+"</pre></details>"
@@ -114,6 +127,9 @@ def panel(runtime):
     def action(route, extra=None):
         if not jobs.value: raise RuntimeError("請選擇任務")
         client.request(route,{"id":jobs.value,**(extra or {})});show()
+    def submit():
+        submit_manual(client, manual_stage, manual.value, confirm.value)
+        show()
     def button(label, fn,style=""):
         b=w.Button(description=label,button_style=style,layout=w.Layout(width="auto"))
         def run(_):
@@ -121,7 +137,7 @@ def panel(runtime):
             except Exception as e: notice(e)
         b.on_click(run);return b
     jobs.observe(show,names="value")
-    display(w.VBox([w.HTML("<h2>Harness｜Colab 持續執行控制台</h2><p>在 Notebook 中操作，不需本機安裝。執行器未接入時不會自動發送 AI 任務。</p>"),status,goal,criteria,w.HBox([worker,reviewer,rounds],layout=w.Layout(flex_flow="row wrap")),w.HBox([button("開始自動任務",lambda:create(False),"primary"),button("流程模擬",lambda:create(True)),button("更新狀態",show)]),jobs,result,w.HBox([button("暫停",lambda:action("/pause")),button("恢復",lambda:action("/resume")),button("匯出狀態",lambda:export())]),w.HBox([extra,button("追加輪次並接續",lambda:action("/extend",{"rounds":extra.value}))]),manual,confirm,button("提交人工回覆",lambda:action("/submit",{"result":manual.value,"confirm":confirm.value})),msg]))
+    display(w.VBox([w.HTML("<h2>Harness｜Colab 持續執行控制台</h2><p>在 Notebook 中操作，不需本機安裝。執行器未接入時不會自動發送 AI 任務。</p>"),status,goal,criteria,w.HBox([worker,reviewer,rounds],layout=w.Layout(flex_flow="row wrap")),w.HBox([button("開始自動任務",lambda:create(False),"primary"),button("流程模擬",lambda:create(True)),button("更新狀態",show)]),jobs,result,w.HBox([button("暫停",lambda:action("/pause")),button("恢復",lambda:action("/resume")),button("匯出狀態",lambda:export())]),w.HBox([extra,button("追加輪次並接續",lambda:action("/extend",{"rounds":extra.value}))]),manual,confirm,button("提交人工回覆",submit),msg]))
     def export():
         from google.colab import files
         p=pathlib.Path("/content/harness-jobs-export.json")

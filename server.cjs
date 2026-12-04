@@ -55,7 +55,7 @@ http.createServer(async(req,res)=>{try{
  if(req.headers["x-harness-token"]!==token)return json(res,403,{error:"Unauthorized"});
  if(req.method==="GET"&&req.url==="/research/jobs")return research(req,res);
  if(req.method==="GET"&&req.url==="/health")return json(res,200,{providers:Object.fromEntries(Object.keys(providers).map(p=>[p,validRunner(cfg.providers?.[p])])),verifier:validRunner(cfg.verify),mode:cfg.providerMode||"authorized-external-or-manual",active});
- if(req.method==="GET"&&req.url==="/jobs")return json(res,200,jobs.map(j=>({...j,prompt:prompt(j),web:providers[j.phase==="work"?j.worker:j.reviewer]})));
+ if(req.method==="GET"&&req.url==="/jobs")return json(res,200,jobs.map(j=>({...j,revision:j.history.length,prompt:prompt(j),web:providers[j.phase==="work"?j.worker:j.reviewer]})));
  if(req.method!=="POST"||req.headers.origin!=="http://"+host+":"+port)return json(res,403,{error:"Invalid origin"});
  const b=await body(req);
  if(req.url.startsWith("/research/"))return research(req,res,b);
@@ -64,7 +64,7 @@ http.createServer(async(req,res)=>{try{
  if(req.url==="/pause"){if(j.status==="running")j.pauseRequested=true;else if(["queued","waiting"].includes(j.status))j.status="paused";}
  else if(req.url==="/extend"){Object.assign(j,extend(j,b.rounds));if(j.status==="queued")delete j.reason;}
  else if(req.url==="/resume"){if(["paused","blocked","waiting"].includes(j.status)){if(j.reason==="達輪次上限，未完成")throw Error("已達上限，請追加輪次");if(j.resumeNeedsAck&&b.confirm!==true)throw Error("先確認上一輪未送出，或已核對外部變更且可安全重跑");j.status="queued";delete j.reason;delete j.resumeNeedsAck;}}
- else if(req.url==="/submit"){if(j.status!=="waiting"||j.demo||command(j))throw Error("Only manual waiting stage can submit");const r=j.phase==="work"?String(b.result):JSON.parse(b.result);if(j.phase==="verify"){if(b.confirm!==true)throw Error("人工驗證需明確確認");r.evidence="人工確認（非自動測試）: "+r.evidence;r.manual=true}const next=step(j,j.phase,r);delete next.reason;delete j.reason;Object.assign(j,next)}
+ else if(req.url==="/submit"){if(j.status!=="waiting"||j.demo||command(j))throw Error("Only manual waiting stage can submit");if(b.revision!==j.history.length)return json(res,409,{error:"此結果屬於舊階段或輪次，請更新後再提交。"});const r=j.phase==="work"?String(b.result):JSON.parse(b.result);if(j.phase==="verify"){if(b.confirm!==true)throw Error("人工驗證需明確確認");r.evidence="人工確認（非自動測試）: "+r.evidence;r.manual=true}const next=step(j,j.phase,r);delete next.reason;delete j.reason;Object.assign(j,next)}
  else return json(res,404,{error:"Unknown action"});
  save();return json(res,200,j);
  }catch(e){json(res,400,{error:String(e.message)})}
