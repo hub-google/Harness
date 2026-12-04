@@ -4,7 +4,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(f,ms=15000){const end=Date.now()+ms;while(Date.now()<end){try{const v=await f();if(v)return v}catch{}await sleep(100)}throw Error("Timed out")}
 async function main(){
  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"harness-test-"));const socket=net.createServer();await new Promise(r=>socket.listen(0,"127.0.0.1",r));const port=socket.address().port;await new Promise(r=>socket.close(r));const base="http://127.0.0.1:"+port;let child,token;
- async function start(dataDir=tmp,config=""){child=spawn(process.execPath,[path.join(__dirname,"server.cjs")],{env:{...process.env,HARNESS_PORT:String(port),HARNESS_DATA:dataDir,HARNESS_CONFIG:config},stdio:"ignore"});token=await until(async()=>{const r=await fetch(base+"/research");if(!r.ok)return null;return (await r.text()).match(/const token="([a-f0-9]+)"/)?.[1]})}
+ async function start(dataDir=tmp,config="",preload){child=spawn(process.execPath,[...(preload?["--require",preload]:[]),path.join(__dirname,"server.cjs")],{env:{...process.env,HARNESS_PORT:String(port),HARNESS_DATA:dataDir,HARNESS_CONFIG:config},stdio:"ignore"});token=await until(async()=>{const r=await fetch(base+"/research");if(!r.ok)return null;return (await r.text()).match(/const token="([a-f0-9]+)"/)?.[1]})}
  async function stop(){if(!child||child.exitCode!==null)return;const done=new Promise(r=>child.once("exit",r));child.kill();await done;}
  async function req(route,data,expected=200){const r=await fetch(base+route,{method:data?"POST":"GET",headers:{"X-Harness-Token":token,"Content-Type":"application/json","Origin":base},body:data?JSON.stringify(data):undefined});const j=await r.json();assert.equal(r.status,expected,JSON.stringify(j));return j}
  const list=()=>req("/research/jobs");const find=async id=>(await list()).find(x=>x.id===id);
@@ -80,6 +80,7 @@ async function main(){
   fs.writeFileSync(runner,`
     const fs=require("node:fs");
     const r=JSON.parse(fs.readFileSync(0,"utf8"));
+    if(process.argv[3])fs.appendFileSync(process.argv[3],r.role+"\\n");
     function send(value){process.stdout.write(JSON.stringify(value))}
     if(r.role==="work"){
       const timer=setInterval(()=>{if(fs.existsSync(process.argv[2])){clearInterval(timer);send("local work fixture")}},30);
@@ -106,6 +107,62 @@ async function main(){
   assert.equal(resumed.pauseRequested,undefined);
   assert.deepEqual(resumed.history.map(x=>x.phase),["work","verify","review"]);
   console.log("PASS pause after in-flight runner, restart while paused, then one resume finishes without replay");
+
+  // Inject errors only at the scheduler's target checkpoint, not at server boot or /new.
+  await stop();
+  const preload=path.join(tmp,"fault-checkpoint.cjs"),faultFile=path.join(tmp,"checkpoint-fault"),hit=path.join(tmp,"checkpoint-hit"),calls=path.join(tmp,"runner-calls");
+  fs.writeFileSync(preload,`
+    const fs=require("node:fs"), path=require("node:path");
+    const original=fs.writeFileSync;
+    fs.writeFileSync=function(file,body,...args){
+      const fault=path.join(__dirname,"checkpoint-fault");
+      if(typeof file==="string"&&path.basename(file)==="jobs.json.tmp"&&fs.existsSync(fault)){
+        const mode=fs.readFileSync(fault,"utf8"),state=JSON.parse(body);
+        if(state.some(j=>j.goal==="checkpoint recovery"&&(mode==="start"?j.status==="running"&&j.phase==="work":j.status==="queued"&&j.phase==="verify"))){
+          original(path.join(__dirname,"checkpoint-hit"),mode);
+          throw Object.assign(Error("synthetic checkpoint failure"),{code:"EIO"});
+        }
+      }
+      return original.call(this,file,body,...args);
+    };
+  `);
+  const counted=[...cmd,calls];
+  fs.writeFileSync(config,JSON.stringify({providers:{GPT:counted,Gemini:counted},verify:counted,timeoutMs:10000}));
+  for(const mode of process.env.CHECKPOINT_TEST_MODE?[process.env.CHECKPOINT_TEST_MODE]:["start","finish","crash"]){
+    const checkpointDir=path.join(tmp,"checkpoint-"+mode);
+    fs.rmSync(hit,{force:true});fs.rmSync(calls,{force:true});fs.writeFileSync(faultFile,mode);
+    await start(checkpointDir,config,preload);
+    const j=await req("/new",{goal:"checkpoint recovery",criteria:["test"],worker:"GPT",reviewer:"Gemini"},201);
+    const invocations=()=>fs.existsSync(calls)?fs.readFileSync(calls,"utf8").trim().split("\n"):[];
+    await until(()=>fs.existsSync(hit));
+    const persisted=JSON.parse(fs.readFileSync(path.join(checkpointDir,"jobs.json"),"utf8")).find(x=>x.id===j.id);
+    assert.equal(persisted.status,mode==="start"?"queued":"running");
+    await sleep(1200);
+    assert.deepEqual(invocations(),mode==="start"?[]:["work"],"no uncheckpointed phase may launch");
+    if(mode==="crash"){
+      await stop();
+      fs.rmSync(faultFile);
+      await start(checkpointDir,config,preload);
+      const interrupted=(await req("/jobs")).find(x=>x.id===j.id);
+      assert.equal(interrupted.status,"blocked");
+      assert.equal(interrupted.resumeNeedsAck,true);
+      await req("/resume",{id:j.id},400);
+      await sleep(1200);
+      assert.deepEqual(invocations(),["work"],"restart cannot replay work whose result was not persisted");
+      console.log("PASS restart during a failed completed checkpoint still requires explicit reconciliation");
+      await stop();continue;
+    }
+    fs.rmSync(faultFile);
+    let state;
+    try{
+      state=await until(async()=>{const job=(await req("/jobs")).find(x=>x.id===j.id);return job.status==="done"&&job},7000);
+    }catch(e){throw Error("scheduler failed to recover after "+mode+" checkpoint recovered",{cause:e})}
+    assert.equal((await req("/health")).checkpointPending,false);
+    assert.deepEqual(invocations(),["work","verify","review"]);
+    assert.deepEqual(state.history.map(x=>x.phase),["work","verify","review"]);
+    console.log("PASS "+mode+" checkpoint error recovers without executing any phase twice");
+    await stop();
+  }
  }finally{await stop();fs.rmSync(tmp,{recursive:true,force:true})}
 }
 main().catch(e=>{console.error(e);process.exitCode=1});
