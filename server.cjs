@@ -27,9 +27,11 @@ function demo(j){if(j.phase==="work")return j.round===1?"示範：執行者宣�
 function runCommand(args,input){return new Promise((resolve,reject)=>{
  if(!Array.isArray(args)||!args.length||args.some(x=>typeof x!=="string"))return reject(Error("Invalid local runner configuration"));
  const child=spawn(args[0],args.slice(1),{shell:false,windowsHide:true,stdio:["pipe","pipe","pipe"],cwd:cfg.cwd||process.cwd()});let out="",err="",overflow=false;
+ // Decode each pipe as a stream; a single UTF-8 character can span multiple chunks.
+ child.stdout.setEncoding("utf8");child.stderr.setEncoding("utf8");
  const timer=setTimeout(()=>{child.kill();reject(Error("Runner timeout; verify side effects before resume"));},Math.min(3600000,Math.max(1000,Number(cfg.timeoutMs)||600000)));
- child.stdout.on("data",d=>{out+=d;if(out.length>1000000){overflow=true;child.kill();}});child.stderr.on("data",d=>{err=(err+d).slice(-3000)});
- child.on("error",e=>{clearTimeout(timer);reject(e)});child.on("close",code=>{clearTimeout(timer);if(overflow||code!==0)reject(Error("Runner failed: "+code+" "+err));else{try{resolve(JSON.parse(out))}catch{reject(Error("Runner must return JSON"))}}});child.stdin.on("error",()=>{});child.stdin.end(JSON.stringify(input));
+ child.stdout.on("data",d=>{if(overflow)return;out+=d;if(out.length>1000000){overflow=true;child.kill();}});child.stderr.on("data",d=>{err=(err+d).slice(-3000)});
+ child.on("error",e=>{clearTimeout(timer);reject(e)});child.on("close",code=>{clearTimeout(timer);if(overflow)reject(Error("Runner response exceeded 1000000 characters; verify side effects before resume"));else if(code!==0)reject(Error("Runner failed: "+code+" "+err));else{try{resolve(JSON.parse(out))}catch{reject(Error("Runner must return JSON"))}}});child.stdin.on("error",()=>{});child.stdin.end(JSON.stringify(input));
 });}
 let active=false,checkpointPending=false;
 function saveCheckpoint(snapshot=jobs){
